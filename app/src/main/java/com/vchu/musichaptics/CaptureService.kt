@@ -53,36 +53,55 @@ class CaptureService : Service() {
         val r = AudioRecord.Builder().setAudioFormat(fmt).setAudioPlaybackCaptureConfig(cfg)
             .setBufferSizeInBytes(max(min * 2, 8192)).build()
         rec = r
-        run = true; Status.running = true; Status.hits = 0; Status.msg = "Listening..."
+        run = true; Status.running = true; Status.hitsL = 0; Status.hitsM = 0; Status.hitsH = 0; Status.msg = "Listening..."
         th = Thread {
             val prefs = getSharedPreferences("cfg", MODE_PRIVATE)
             val buf = ShortArray(1024)            // 512 stereo frames = ~11.6 ms
-            val a = (1.0 - exp(-2.0 * Math.PI * 150.0 / 44100.0)).toFloat()   // ~150 Hz low-pass
-            var y1 = 0f; var y2 = 0f; var avg = 0f; var last = 0L; var blocks = 0
-            var sens = 1.9f; var maxScale = 1f
+            fun co(f: Double) = (1.0 - exp(-2.0 * Math.PI * f / 44100.0)).toFloat()
+            val aL = co(150.0); val aM = co(500.0); val aH = co(6000.0)
+            var l1 = 0f; var l2 = 0f; var m1 = 0f; var m2 = 0f; var h1 = 0f; var h2 = 0f
+            var avgL = 0f; var avgM = 0f; var avgH = 0f; var pL = 0f; var pM = 0f; var pH = 0f
+            var lastL = 0L; var lastM = 0L; var lastH = 0L; var blocks = 0
+            var sens = 1.9f; var detail = 0; var useMid = false; var style = -1
+            var set = EffectSet(this, 0)
             r.startRecording()
             while (run) {
                 val n = r.read(buf, 0, buf.size)
                 if (n <= 1) continue
                 if (blocks++ % 40 == 0) {
                     sens = 2.6f - 1.4f * (prefs.getInt("sens", 50) / 100f)
-                    maxScale = 0.3f + 0.7f * (prefs.getInt("power", 100) / 100f)
+                    detail = prefs.getInt("detail", 40); useMid = prefs.getBoolean("mid", false)
+                    val st = prefs.getInt("style", 0)
+                    if (st != style) { style = st; set = EffectSet(this, st) }
                 }
-                var sum = 0f; var k = 0; var i = 0
+                var sl = 0f; var sm = 0f; var sh = 0f; var k = 0; var i = 0
                 while (i + 1 < n) {
                     val x = (buf[i] + buf[i + 1]) / 65536f
-                    y1 += a * (x - y1); y2 += a * (y1 - y2)
-                    sum += y2 * y2; k++; i += 2
+                    l1 += aL * (x - l1); l2 += aL * (l1 - l2)
+                    m1 += aM * (x - m1); m2 += aM * (m1 - m2)
+                    h1 += aH * (x - h1); h2 += aH * (h1 - h2)
+                    val lo = l2; val md = m2 - l2; val hi = x - h2
+                    sl += lo * lo; sm += md * md; sh += hi * hi; k++; i += 2
                 }
-                val e = sqrt(sum / max(k, 1))
-                Status.level = e
+                val kk = max(k, 1)
+                val eL = sqrt(sl / kk); val eM = sqrt(sm / kk); val eH = sqrt(sh / kk)
+                Status.level = eL
                 val now = SystemClock.uptimeMillis()
-                if (e > 0.01f && e > avg * sens && now - last > 90) {
-                    val ratio = e / max(avg, 1e-4f)
-                    Pulse.fire(this, min(maxScale, 0.3f + (ratio - sens) * 0.3f))
-                    last = now; Status.hits++
+                val sensX = 3.0f - 1.6f * (detail / 100f)
+                var band = -1; var tier = 1
+                if (eL > 0.01f && eL > avgL * sens && eL > pL * 1.05f && now - lastL > 70) {
+                    val ratio = eL / max(avgL, 1e-4f)
+                    tier = if (ratio > sens * 1.8f) 3 else if (ratio > sens * 1.3f) 2 else 1
+                    band = 0; lastL = now; Status.hitsL++
+                } else if (useMid && eM > 0.006f && eM > avgM * sens * 1.2f && eM > pM * 1.1f && now - lastM > 60 && now - lastL > 55) {
+                    tier = if (eM > avgM * sens * 1.9f) 2 else 1
+                    band = 1; lastM = now; Status.hitsM++
+                } else if (detail > 0 && eH > 0.003f && eH > avgH * sensX && eH > pH * 1.1f && now - lastH > 45 && now - lastL > 55) {
+                    band = 2; lastH = now; Status.hitsH++
                 }
-                avg = avg * 0.97f + e * 0.03f
+                if (band >= 0) Pulse.play(this, set.get(band, tier))
+                avgL = avgL * 0.97f + eL * 0.03f; avgM = avgM * 0.97f + eM * 0.03f; avgH = avgH * 0.97f + eH * 0.03f
+                pL = eL; pM = eM; pH = eH
             }
         }.also { it.start() }
     }
