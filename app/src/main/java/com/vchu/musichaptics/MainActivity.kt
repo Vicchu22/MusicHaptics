@@ -1,77 +1,182 @@
 package com.vchu.musichaptics
 
 import android.app.Activity
-import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
-import android.media.AudioManager
 import android.media.MediaPlayer
-import android.os.*
-import android.provider.Settings
+import android.media.audiofx.HapticGenerator
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.view.View
 import android.widget.*
+import kotlin.concurrent.thread
 
-/**
- * Envelope test: plays a Xiaomi ringtone's AUDIO through our own player, and drives the motor with the
- * ringtone's own haptic envelope using the normal Vibrator API (amplitude control), started in sync.
- */
 class MainActivity : Activity() {
-    private var mp: MediaPlayer? = null
-    private lateinit var logV: TextView
-    private val h = Handler(Looper.getMainLooper())
-    private var stepMs = 20
-    private var gainPct = 150
-    private var offsetMs = 0
 
-    private fun log(s: String) { logV.append(s + "\n") }
-    private fun safe(name: String, f: () -> Unit) { try { f() } catch (t: Throwable) { log("ERROR in $name: $t") } }
-    private fun vib() = (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+    private var mediaPlayer: MediaPlayer? = null
+    private lateinit var hapticPlayer: HapticPlayer
+    private var selectedUri: Uri? = null
+    private var events: List<HapticEvent> = emptyList()
+    private var nextEventIdx = 0
+    private var isSeeking = false
 
-    private fun stopAll() {
-        h.removeCallbacksAndMessages(null)
-        try { mp?.stop() } catch (_: Throwable) {}
-        try { mp?.release() } catch (_: Throwable) {}
-        mp = null
-        try { vib().cancel() } catch (_: Throwable) {}
-    }
+    private var mixMode = 0
+    private var bassSens = 55
+    private var detailSens = 50
+    private var masterGain = 1.0f
+    private var syncOffsetMs = 0L
 
-    /** 100 Hz envelope bytes -> waveform with the chosen step, gain; identical neighbours merged. */
-    private fun buildWave(env: ByteArray): VibrationEffect {
-        val per = stepMs / 10
-        val t = ArrayList<Long>(); val a = ArrayList<Int>()
-        var i = 0
-        while (i < env.size) {
-            var peak = 0
-            for (j in i until minOf(i + per, env.size)) peak = maxOf(peak, env[j].toInt() and 0xFF)
-            val amp = if (peak == 0) 0 else (peak * gainPct / 100).coerceIn(1, 255)
-            if (a.isNotEmpty() && a.last() == amp) t[t.size - 1] = t.last() + stepMs else { t.add(stepMs.toLong()); a.add(amp) }
-            i += per
+    private lateinit var songTitleText: TextView
+    private lateinit var statusText: TextView
+    private lateinit var timeText: TextView
+    private lateinit var seekBar: SeekBar
+    private lateinit var playPauseBtn: Button
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val syncTick = object : Runnable {
+        override fun run() {
+            val mp = mediaPlayer
+            if (mp != null && mp.isPlaying) {
+                val pos = mp.currentPosition.toLong()
+                if (!isSeeking) {
+                    seekBar.progress = pos.toInt()
+                    timeText.text = "${fmtTime(pos)} / ${fmtTime(mp.duration.toLong())}"
+                }
+
+                val targetPos = pos + syncOffsetMs
+                // Catch up if needed without firing stale bursts
+                while (nextEventIdx < events.size && events[nextEventIdx].timeMs < targetPos - 45L) {
+                    nextEventIdx++
+                }
+                if (nextEventIdx < events.size && events[nextEventIdx].timeMs <= targetPos) {
+                    val ev = events[nextEventIdx]
+                    hapticPlayer.fire(ev.kind, ev.strength, masterGain)
+                    nextEventIdx++
+                }
+                handler.postDelayed(this, 10L)
+            }
         }
-        log("waveform: ${t.size} segments, step ${stepMs}ms, gain ${gainPct}%")
-        return VibrationEffect.createWaveform(t.toLongArray(), a.toIntArray(), -1)
     }
 
-    private fun playMi(name: String) {
-        stopAll()
-        try {
-            val wave = buildWave(assets.open("$name.env").readBytes())
-            val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
-            val m = MediaPlayer()
-            m.setAudioAttributes(attrs)
-            m.setDataSource("/product/media/audio/ringtones/$name.ogg")
-            m.setOnCompletionListener { stopAll(); log("finished") }
-            m.prepare(); mp = m
-            val va = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)
-            val go = { try { vib().vibrate(wave, va) } catch (t: Throwable) { log("vibrate error: $t") } }
-            if (offsetMs >= 0) { m.start(); h.postDelayed({ go() }, offsetMs.toLong()) }
-            else { go(); h.postDelayed({ m.start() }, (-offsetMs).toLong()) }
-            log("PLAYING $name (offset ${offsetMs}ms) -> how does it feel?")
-        } catch (t: Throwable) { log("FAILED $name: $t") }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        hapticPlayer = HapticPlayer(this)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 72, 48, 64)
+        }
+
+        root.addView(TextView(this).apply {
+            text = "Music Haptics Player"
+            textSize = 22f
+            setPadding(0, 0, 0, 12)
+        })
+
+        songTitleText = TextView(this).apply {
+            text = "No song selected"
+            textSize = 15f
+            setPadding(0, 8, 0, 16)
+        }
+        root.addView(songTitleText)
+
+        val pickBtn = Button(this).apply {
+            text = "Pick Song (MP3 / FLAC / OGG / M4A)"
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "audio/*"
+                }
+                startActivityForResult(intent, 2001)
+            }
+        }
+        root.addView(pickBtn)
+
+        seekBar = SeekBar(this).apply {
+            isEnabled = false
+            setPadding(0, 24, 0, 8)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) timeText.text = "${fmtTime(p.toLong())} / ${fmtTime(sb?.max?.toLong() ?: 0L)}"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    isSeeking = false
+                    mediaPlayer?.let { mp ->
+                        val p = sb?.progress ?: 0
+                        mp.seekTo(p)
+                        nextEventIdx = findEventIndex(p.toLong() + syncOffsetMs)
+                    }
+                }
+            })
+        }
+        root.addView(seekBar)
+
+        timeText = TextView(this).apply {
+            text = "0:00 / 0:00"
+            textSize = 13f
+            setPadding(0, 0, 0, 16)
+        }
+        root.addView(timeText)
+
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        playPauseBtn = Button(this).apply {
+            text = "Play"
+            isEnabled = false
+            setOnClickListener { togglePlayPause() }
+        }
+        val reanalyzeBtn = Button(this).apply {
+            text = "Re-Analyze"
+            setOnClickListener { selectedUri?.let { loadAndAnalyze(it) } }
+        }
+        btnRow.addView(playPauseBtn)
+        btnRow.addView(reanalyzeBtn)
+        root.addView(btnRow)
+
+        // Mix Mode selector
+        root.addView(TextView(this).apply { text = "
+Vibration Mix Mode:"; textSize = 15f })
+        val rg = RadioGroup(this)
+        listOf("Mixed (Punchy + Bass Buzz)", "Punchy Beats Only", "Bass Focus").forEachIndexed { idx, label ->
+            rg.addView(RadioButton(this).apply {
+                id = 500 + idx
+                text = label
+            })
+        }
+        rg.check(500)
+        rg.setOnCheckedChangeListener { _, checkedId -> mixMode = checkedId - 500 }
+        root.addView(rg)
+
+        addSlider(root, "Strength (30% - 100%)", 70, 70) { masterGain = (30 + it) / 100f }
+        addSlider(root, "Bass Sensitivity (tap Re-Analyze after)", 100, bassSens) { bassSens = it }
+        addSlider(root, "Detail / Melody Sensitivity (tap Re-Analyze after)", 100, detailSens) { detailSens = it }
+        addSlider(root, "Sync Offset (-150 ms to +150 ms)", 300, 150) { syncOffsetMs = (it - 150).toLong() }
+
+        statusText = TextView(this).apply {
+            textSize = 12f
+            setPadding(0, 28, 0, 0)
+            setTextIsSelectable(true)
+        }
+        root.addView(statusText)
+
+        setContentView(ScrollView(this).apply { addView(root) })
+
+        val hgOk = try { HapticGenerator.isAvailable() } catch (_: Throwable) { false }
+        statusText.text = "Device: ${Build.MODEL} (Android ${Build.VERSION.RELEASE})
+" +
+            "HapticGenerator: $hgOk | Thud: ${hapticPlayer.hasThud} | Click: ${hapticPlayer.hasClick} | Amp: ${hapticPlayer.hasAmplitude}"
     }
 
-    private fun slider(l: LinearLayout, label: String, max: Int, start: Int, onChange: (Int) -> Unit) {
-        l.addView(TextView(this).apply { text = "\n$label" })
-        l.addView(SeekBar(this).apply {
-            this.max = max; progress = start
+    private fun addSlider(parent: LinearLayout, label: String, max: Int, start: Int, onChange: (Int) -> Unit) {
+        parent.addView(TextView(this).apply { text = "
+$label" })
+        parent.addView(SeekBar(this).apply {
+            this.max = max
+            progress = start
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) { onChange(v) }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
@@ -80,41 +185,118 @@ class MainActivity : Activity() {
         })
     }
 
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
-        logV = TextView(this).apply { textSize = 12f; setTextIsSelectable(true); setPadding(0, 32, 0, 0) }
-        val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 96, 48, 48) }
-        setContentView(ScrollView(this).apply { addView(l) })
-        l.addView(TextView(this).apply { text = "Envelope test"; textSize = 22f })
-        safe("crash report") {
-            val c = getSharedPreferences("crash", MODE_PRIVATE)
-            c.getString("t", null)?.let {
-                l.addView(TextView(this).apply { text = "LAST CRASH (send me this):\n" + it.take(1500); textSize = 11f; setTextIsSelectable(true) })
-                c.edit().clear().apply()
-            }
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 2001 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            selectedUri = uri
+            songTitleText.text = queryName(uri)
+            loadAndAnalyze(uri)
         }
-        l.addView(TextView(this).apply {
-            text = "Plays the ringtone sound, and vibrates the motor with that ringtone's own vibration shape " +
-                "using the normal vibration API. Volume up, not on silent. Compare it with the feel of the real ringtone preview in Settings."
-        })
-        listOf("MiHouse", "MiJazz", "MiRemix").forEach { n ->
-            l.addView(Button(this).apply { text = "Play $n"; setOnClickListener { playMi(n) } })
-        }
-        l.addView(Button(this).apply { text = "Stop"; setOnClickListener { stopAll(); log("stopped") } })
-        l.addView(TextView(this).apply { text = "\nStep size (smaller = finer, but may be rougher)"; textSize = 14f })
-        val rg = RadioGroup(this)
-        listOf(10, 20, 40).forEachIndexed { i, ms -> rg.addView(RadioButton(this).apply { text = "$ms ms"; id = 300 + i; tag = ms }) }
-        rg.check(301)
-        rg.setOnCheckedChangeListener { g, id -> stepMs = g.findViewById<RadioButton>(id).tag as Int }
-        l.addView(rg)
-        slider(l, "Strength (50% - 400%)", 100, 29) { gainPct = 50 + it * 7 / 2 }
-        slider(l, "Sync offset: left = vibration earlier, right = later (-150 to +150 ms)", 300, 150) { offsetMs = it - 150 }
-        l.addView(logV)
-        safe("phone") { log("Phone: ${Build.MODEL}  Android ${Build.VERSION.RELEASE}") }
-        safe("vibrator") { log("vibrator amplitude control: ${vib().hasAmplitudeControl()}") }
-        safe("ringer") { log("ringer mode: ${getSystemService(AudioManager::class.java).ringerMode}") }
-        log("----")
     }
 
-    override fun onDestroy() { stopAll(); super.onDestroy() }
+    private fun loadAndAnalyze(uri: Uri) {
+        stopPlayback()
+        playPauseBtn.isEnabled = false
+        seekBar.isEnabled = false
+        statusText.text = "Analyzing audio frequencies..."
+
+        thread {
+            try {
+                val res = SongAnalyzer.analyze(this, uri, mixMode, bassSens, detailSens)
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    setDataSource(this@MainActivity, uri)
+                    prepare()
+                    setOnCompletionListener {
+                        handler.removeCallbacks(syncTick)
+                        hapticPlayer.cancel()
+                        playPauseBtn.text = "Play"
+                        seekBar.progress = 0
+                        nextEventIdx = 0
+                    }
+                }
+
+                val thuds = res.events.count { it.kind == HapticKind.THUD || it.kind == HapticKind.HEAVY }
+                val clicks = res.events.count { it.kind == HapticKind.CLICK || it.kind == HapticKind.TICK }
+                val buzzes = res.events.count { it.kind == HapticKind.BASS_BUZZ }
+
+                runOnUiThread {
+                    mediaPlayer = mp
+                    events = res.events
+                    nextEventIdx = 0
+                    seekBar.max = mp.duration
+                    seekBar.progress = 0
+                    seekBar.isEnabled = true
+                    playPauseBtn.isEnabled = true
+                    playPauseBtn.text = "Play"
+                    timeText.text = "0:00 / ${fmtTime(mp.duration.toLong())}"
+                    statusText.text = "Ready! ${res.events.size} haptic cues " +
+                        "(Punchy: $thuds, Detail: $clicks, Bass Buzz: $buzzes)
+" +
+                        "Thud=${hapticPlayer.hasThud}, Click=${hapticPlayer.hasClick}, Amp=${hapticPlayer.hasAmplitude}"
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    statusText.text = "Error loading song: ${t.message}"
+                }
+            }
+        }
+    }
+
+    private fun togglePlayPause() {
+        val mp = mediaPlayer ?: return
+        if (mp.isPlaying) {
+            mp.pause()
+            handler.removeCallbacks(syncTick)
+            hapticPlayer.cancel()
+            playPauseBtn.text = "Play"
+        } else {
+            nextEventIdx = findEventIndex(mp.currentPosition.toLong() + syncOffsetMs)
+            mp.start()
+            playPauseBtn.text = "Pause"
+            handler.post(syncTick)
+        }
+    }
+
+    private fun stopPlayback() {
+        handler.removeCallbacks(syncTick)
+        hapticPlayer.cancel()
+        try { mediaPlayer?.stop() } catch (_: Throwable) {}
+        try { mediaPlayer?.release() } catch (_: Throwable) {}
+        mediaPlayer = null
+    }
+
+    private fun findEventIndex(timeMs: Long): Int {
+        var lo = 0
+        var hi = events.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (events[mid].timeMs < timeMs) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    private fun queryName(uri: Uri): String {
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (c.moveToFirst() && idx >= 0) return c.getString(idx)
+        }
+        return uri.lastPathSegment ?: "Selected Song"
+    }
+
+    private fun fmtTime(ms: Long): String {
+        val sec = (ms / 1000L).coerceAtLeast(0L)
+        return "%d:%02d".format(sec / 60L, sec % 60L)
+    }
+
+    override fun onDestroy() {
+        stopPlayback()
+        super.onDestroy()
+    }
 }
