@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.vchu.musichaptics"
     compileSdk = 34
-    defaultConfig { applicationId = "com.vchu.musichaptics"; minSdk = 31; targetSdk = 34; versionCode = 3; versionName = "3.0" }
+    defaultConfig { applicationId = "com.vchu.musichaptics"; minSdk = 31; targetSdk = 34; versionCode = 4; versionName = "4.0-hapticstest" }
     signingConfigs.getByName("debug") {
         storeFile = file("debug.keystore"); storePassword = "android"
         keyAlias = "androiddebugkey"; keyPassword = "android"
