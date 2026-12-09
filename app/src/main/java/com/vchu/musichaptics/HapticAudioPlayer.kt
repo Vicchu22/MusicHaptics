@@ -91,7 +91,12 @@ class HapticAudioPlayer(
                 }
 
                 val targetRate = 48000
-                val outMask = AudioFormat.CHANNEL_OUT_STEREO or AudioFormat.CHANNEL_OUT_HAPTIC_A
+                val hapticMask = try {
+                    AudioFormat::class.java.getField("CHANNEL_OUT_HAPTIC_A").getInt(null)
+                } catch (_: Throwable) {
+                    (1 shl 31)
+                }
+                val outMask = AudioFormat.CHANNEL_OUT_STEREO or hapticMask
                 val minBuf = AudioTrack.getMinBufferSize(targetRate, outMask, AudioFormat.ENCODING_PCM_16BIT)
                 if (minBuf <= 0) throw IllegalStateException("haptic-A AudioTrack unsupported (minBuf=$minBuf)")
 

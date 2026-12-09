@@ -11,7 +11,7 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 34
-        versionCode = 9
+        versionCode = 10
         versionName = "7.0-haptic-a"
     }
 
