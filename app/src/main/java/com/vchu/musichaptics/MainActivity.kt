@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
-import android.view.View
 import android.widget.*
 import kotlin.concurrent.thread
 
@@ -48,7 +47,6 @@ class MainActivity : Activity() {
                 }
 
                 val targetPos = pos + syncOffsetMs
-                // Catch up if needed without firing stale bursts
                 while (nextEventIdx < events.size && events[nextEventIdx].timeMs < targetPos - 45L) {
                     nextEventIdx++
                 }
@@ -137,9 +135,7 @@ class MainActivity : Activity() {
         btnRow.addView(reanalyzeBtn)
         root.addView(btnRow)
 
-        // Mix Mode selector
-        root.addView(TextView(this).apply { text = "
-Vibration Mix Mode:"; textSize = 15f })
+        root.addView(TextView(this).apply { text = "\nVibration Mix Mode:"; textSize = 15f })
         val rg = RadioGroup(this)
         listOf("Mixed (Punchy + Bass Buzz)", "Punchy Beats Only", "Bass Focus").forEachIndexed { idx, label ->
             rg.addView(RadioButton(this).apply {
@@ -166,14 +162,12 @@ Vibration Mix Mode:"; textSize = 15f })
         setContentView(ScrollView(this).apply { addView(root) })
 
         val hgOk = try { HapticGenerator.isAvailable() } catch (_: Throwable) { false }
-        statusText.text = "Device: ${Build.MODEL} (Android ${Build.VERSION.RELEASE})
-" +
+        statusText.text = "Device: ${Build.MODEL} (Android ${Build.VERSION.RELEASE})\n" +
             "HapticGenerator: $hgOk | Thud: ${hapticPlayer.hasThud} | Click: ${hapticPlayer.hasClick} | Amp: ${hapticPlayer.hasAmplitude}"
     }
 
     private fun addSlider(parent: LinearLayout, label: String, max: Int, start: Int, onChange: (Int) -> Unit) {
-        parent.addView(TextView(this).apply { text = "
-$label" })
+        parent.addView(TextView(this).apply { text = "\n$label" })
         parent.addView(SeekBar(this).apply {
             this.max = max
             progress = start
@@ -237,8 +231,7 @@ $label" })
                     playPauseBtn.text = "Play"
                     timeText.text = "0:00 / ${fmtTime(mp.duration.toLong())}"
                     statusText.text = "Ready! ${res.events.size} haptic cues " +
-                        "(Punchy: $thuds, Detail: $clicks, Bass Buzz: $buzzes)
-" +
+                        "(Punchy: $thuds, Detail: $clicks, Bass Buzz: $buzzes)\n" +
                         "Thud=${hapticPlayer.hasThud}, Click=${hapticPlayer.hasClick}, Amp=${hapticPlayer.hasAmplitude}"
                 }
             } catch (t: Throwable) {
