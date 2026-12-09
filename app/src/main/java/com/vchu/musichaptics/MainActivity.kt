@@ -54,7 +54,13 @@ class MainActivity : Activity() {
         }
         btn("Stop") { stopService(Intent(this, CaptureService::class.java)) }
 
-        l.addView(TextView(this).apply { text = "\nVibration style"; textSize = 16f })
+        l.addView(CheckBox(this).apply {
+            text = "System haptic engine (experimental): let Android's own audio-to-haptics generate the vibration. Stop and Start again after changing."
+            isChecked = prefs.getBoolean("engine", false)
+            setOnCheckedChangeListener { _, v -> prefs.edit().putBoolean("engine", v).apply() }
+        })
+        slider(l, "Engine audio volume (0 = silent; raise only if you feel nothing)", "evol", 0)
+        l.addView(TextView(this).apply { text = "\nVibration style (used when the engine is off)"; textSize = 16f })
         val rg = RadioGroup(this)
         listOf("Punchy", "Soft", "Springy", "Buzzy").forEachIndexed { i, n -> rg.addView(RadioButton(this).apply { text = n; id = 100 + i }) }
         rg.check(100 + prefs.getInt("style", 0))

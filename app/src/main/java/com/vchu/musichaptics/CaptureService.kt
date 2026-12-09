@@ -4,6 +4,7 @@ import android.app.*
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.*
+import android.media.audiofx.HapticGenerator
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
@@ -17,6 +18,8 @@ class CaptureService : Service() {
     private var proj: MediaProjection? = null
     private var rec: AudioRecord? = null
     private var th: Thread? = null
+    private var track: AudioTrack? = null
+    private var hg: HapticGenerator? = null
     @Volatile private var run = false
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -54,6 +57,25 @@ class CaptureService : Service() {
             .setBufferSizeInBytes(max(min * 2, 8192)).build()
         rec = r
         run = true; Status.running = true; Status.hitsL = 0; Status.hitsM = 0; Status.hitsH = 0; Status.msg = "Listening..."
+        var tr: AudioTrack? = null
+        val cfgp = getSharedPreferences("cfg", MODE_PRIVATE)
+        if (cfgp.getBoolean("engine", false)) {
+            try {
+                val ta = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).setHapticChannelsMuted(false).build()
+                val tf = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(44100).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
+                val tmin = AudioTrack.getMinBufferSize(44100, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                val t = AudioTrack.Builder().setAudioAttributes(ta).setAudioFormat(tf)
+                    .setBufferSizeInBytes(max(tmin * 2, 4096)).setTransferMode(AudioTrack.MODE_STREAM)
+                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
+                t.setVolume(cfgp.getInt("evol", 0) / 100f)
+                val ok = HapticGenerator.isAvailable()
+                if (ok) { hg = HapticGenerator.create(t.audioSessionId); hg?.setEnabled(true) }
+                t.play(); tr = t; track = t
+                Status.msg = "Engine mode (HapticGenerator " + (if (ok) "ON" else "NOT AVAILABLE") + ")"
+            } catch (e: Throwable) { Status.msg = "Engine error: $e" }
+        }
         th = Thread {
             val prefs = getSharedPreferences("cfg", MODE_PRIVATE)
             val buf = ShortArray(1024)            // 512 stereo frames = ~11.6 ms
@@ -68,6 +90,7 @@ class CaptureService : Service() {
             while (run) {
                 val n = r.read(buf, 0, buf.size)
                 if (n <= 1) continue
+                tr?.write(buf, 0, n)
                 if (blocks++ % 40 == 0) {
                     sens = 2.6f - 1.4f * (prefs.getInt("sens", 50) / 100f)
                     detail = prefs.getInt("detail", 40); useMid = prefs.getBoolean("mid", false)
@@ -89,14 +112,14 @@ class CaptureService : Service() {
                 val now = SystemClock.uptimeMillis()
                 val sensX = 3.0f - 1.6f * (detail / 100f)
                 var band = -1; var tier = 1
-                if (eL > 0.01f && eL > avgL * sens && eL > pL * 1.05f && now - lastL > 70) {
+                if (tr == null && eL > 0.01f && eL > avgL * sens && eL > pL * 1.05f && now - lastL > 70) {
                     val ratio = eL / max(avgL, 1e-4f)
                     tier = if (ratio > sens * 1.8f) 3 else if (ratio > sens * 1.3f) 2 else 1
                     band = 0; lastL = now; Status.hitsL++
-                } else if (useMid && eM > 0.006f && eM > avgM * sens * 1.2f && eM > pM * 1.1f && now - lastM > 60 && now - lastL > 55) {
+                } else if (tr == null && useMid && eM > 0.006f && eM > avgM * sens * 1.2f && eM > pM * 1.1f && now - lastM > 60 && now - lastL > 55) {
                     tier = if (eM > avgM * sens * 1.9f) 2 else 1
                     band = 1; lastM = now; Status.hitsM++
-                } else if (detail > 0 && eH > 0.003f && eH > avgH * sensX && eH > pH * 1.1f && now - lastH > 45 && now - lastL > 55) {
+                } else if (tr == null && detail > 0 && eH > 0.003f && eH > avgH * sensX && eH > pH * 1.1f && now - lastH > 45 && now - lastL > 55) {
                     band = 2; lastH = now; Status.hitsH++
                 }
                 if (band >= 0) Pulse.play(this, set.get(band, tier))
@@ -112,6 +135,8 @@ class CaptureService : Service() {
         try { rec?.stop() } catch (_: Throwable) {}
         try { rec?.release() } catch (_: Throwable) {}
         try { proj?.stop() } catch (_: Throwable) {}
+        try { hg?.release() } catch (_: Throwable) {}
+        try { track?.stop(); track?.release() } catch (_: Throwable) {}
         Pulse.cancel(this)
         Status.running = false; Status.msg = "Stopped"
         super.onDestroy()
