@@ -11,8 +11,8 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 34
-        versionCode = 11
-        versionName = "8.0-hybrid"
+        versionCode = 12
+        versionName = "9.0-mediaplayer-haptic-test"
     }
 
     signingConfigs.getByName("debug") {

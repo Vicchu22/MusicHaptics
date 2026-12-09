@@ -3,43 +3,37 @@ package com.vchu.musichaptics
 import android.app.Activity
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.OpenableColumns
 import android.widget.*
-import kotlin.concurrent.thread
+import java.io.File
 
 class MainActivity : Activity() {
 
-    private var player: HapticAudioPlayer? = null
-    private val dsp = HapticDsp()
+    private var mp: MediaPlayer? = null
+    private var ringtone: Ringtone? = null
     private var selectedUri: Uri? = null
-    private var pausedAtMs = 0L
-    private var isSeeking = false
+    private var selectedUsage = AudioAttributes.USAGE_NOTIFICATION_RINGTONE
 
-    private lateinit var songTitleText: TextView
-    private lateinit var statusText: TextView
-    private lateinit var timeText: TextView
-    private lateinit var seekBar: SeekBar
-    private lateinit var playPauseBtn: Button
+    private lateinit var fileLabel: TextView
+    private lateinit var logView: TextView
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val uiTick = object : Runnable {
-        override fun run() {
-            val p = player
-            if (p != null && p.isPlaying) {
-                val pos = p.currentPositionMs
-                pausedAtMs = pos
-                if (!isSeeking) {
-                    seekBar.progress = pos.toInt().coerceIn(0, seekBar.max)
-                    timeText.text = "${fmtTime(pos)} / ${fmtTime(p.durationMs)}"
-                }
-                handler.postDelayed(this, 100L)
-            }
-        }
+    private fun log(msg: String) {
+        logView.append(msg + "\n")
+    }
+
+    private fun stopAll() {
+        try { mp?.stop() } catch (_: Throwable) {}
+        try { mp?.release() } catch (_: Throwable) {}
+        mp = null
+        try { ringtone?.stop() } catch (_: Throwable) {}
+        ringtone = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,206 +45,190 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "Music Haptics (3-Ch haptic-A)"
+            text = "Haptic-A MediaPlayer Test (v12)"
             textSize = 21f
             setPadding(0, 0, 0, 12)
         })
 
-        songTitleText = TextView(this).apply {
-            text = "No song selected"
-            textSize = 15f
-            setPadding(0, 8, 0, 16)
+        val supported = try { AudioManager.isHapticPlaybackSupported() } catch (_: Throwable) { false }
+        val ringerMode = getSystemService(AudioManager::class.java).ringerMode
+        root.addView(TextView(this).apply {
+            text = "isHapticPlaybackSupported = $supported\nRingerMode = $ringerMode (2=Normal, 1=Vibrate, 0=Silent)\nTurn volume UP and exit Silent mode before testing."
+            textSize = 13f
+            setPadding(0, 0, 0, 20)
+        })
+
+        fileLabel = TextView(this).apply {
+            text = "Selected file: (none — pick MiRemix.ogg or MiHouse.ogg)"
+            textSize = 14f
+            setPadding(0, 0, 0, 12)
         }
-        root.addView(songTitleText)
+        root.addView(fileLabel)
 
         root.addView(Button(this).apply {
-            text = "Pick Song (MP3 / FLAC / OGG / M4A)"
+            text = "1. Pick MiRemix.ogg / MiHouse.ogg"
             setOnClickListener {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "audio/*"
                 }
-                startActivityForResult(intent, 2001)
+                startActivityForResult(i, 3001)
             }
         })
 
-        seekBar = SeekBar(this).apply {
-            isEnabled = false
-            setPadding(0, 24, 0, 8)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) timeText.text = "${fmtTime(p.toLong())} / ${fmtTime(player?.durationMs ?: 0L)}"
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    isSeeking = false
-                    val newPos = (sb?.progress ?: 0).toLong()
-                    pausedAtMs = newPos
-                    if (player?.isPlaying == true) startFrom(newPos)
-                }
-            })
-        }
-        root.addView(seekBar)
-
-        timeText = TextView(this).apply {
-            text = "0:00 / 0:00"
-            textSize = 13f
-            setPadding(0, 0, 0, 16)
-        }
-        root.addView(timeText)
-
-        playPauseBtn = Button(this).apply {
-            text = "Play"
-            isEnabled = false
-            setOnClickListener { togglePlayPause() }
-        }
-        root.addView(playPauseBtn)
-
-        root.addView(TextView(this).apply { text = "\nHaptic Mode (changes live):"; textSize = 15f })
-        val modeGroup = RadioGroup(this)
-        listOf(
-            "Punchy Beats + Bass Curve",
-            "Crisp Beats Only (Sparse)",
-            "Smooth Bass Curve Only",
-            "Original File Ch3 (for MiRemix/MiHouse)"
-        ).forEachIndexed { idx, label ->
-            modeGroup.addView(RadioButton(this).apply { id = 600 + idx; text = label })
-        }
-        modeGroup.check(600)
-        modeGroup.setOnCheckedChangeListener { _, checkedId -> dsp.mode = checkedId - 600 }
-        root.addView(modeGroup)
-
-        root.addView(TextView(this).apply { text = "\nAudio Stream (try Ringtone if Media has no buzz):"; textSize = 14f })
-        val streamGroup = RadioGroup(this)
-        listOf(
-            "Media Stream" to AudioAttributes.USAGE_MEDIA,
-            "Ringtone Stream" to AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
-            "Alarm Stream" to AudioAttributes.USAGE_ALARM
-        ).forEachIndexed { idx, pair ->
-            streamGroup.addView(RadioButton(this).apply {
-                id = 700 + idx
+        root.addView(TextView(this).apply {
+            text = "\nStream Usage (test Ringtone first, then Media):"
+            textSize = 14f
+        })
+        val rg = RadioGroup(this)
+        val usages = listOf(
+            "Ringtone Stream (USAGE_NOTIFICATION_RINGTONE)" to AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
+            "Media Stream (USAGE_MEDIA)" to AudioAttributes.USAGE_MEDIA,
+            "Alarm Stream (USAGE_ALARM)" to AudioAttributes.USAGE_ALARM,
+            "Notification Stream (USAGE_NOTIFICATION)" to AudioAttributes.USAGE_NOTIFICATION
+        )
+        usages.forEachIndexed { idx, pair ->
+            rg.addView(RadioButton(this).apply {
+                id = 800 + idx
                 text = pair.first
                 tag = pair.second
             })
         }
-        streamGroup.check(700)
-        streamGroup.setOnCheckedChangeListener { g, checkedId ->
-            val usage = g.findViewById<RadioButton>(checkedId).tag as Int
-            player?.usageType = usage
-            if (player?.isPlaying == true) startFrom(pausedAtMs)
+        rg.check(800)
+        rg.setOnCheckedChangeListener { g, checkedId ->
+            selectedUsage = g.findViewById<RadioButton>(checkedId).tag as Int
         }
-        root.addView(streamGroup)
+        root.addView(rg)
 
-        addSlider(root, "Strength (20% - 150%)", 130, 65) { dsp.strengthPct = 20 + it }
-        addSlider(root, "Beat Sensitivity (0% - 100%)", 100, 55) { dsp.sensitivityPct = it }
+        root.addView(Button(this).apply {
+            text = "2A. Play via MediaPlayer (hapticChannelsMuted=false)"
+            setOnClickListener { playWithMediaPlayer() }
+        })
 
-        statusText = TextView(this).apply {
+        root.addView(Button(this).apply {
+            text = "2B. Play via Ringtone API (hapticChannelsMuted=false)"
+            setOnClickListener { playWithRingtoneApi() }
+        })
+
+        root.addView(Button(this).apply {
+            text = "2C. Try Direct System MiRemix.ogg"
+            setOnClickListener { playSystemMiRemix() }
+        })
+
+        root.addView(Button(this).apply {
+            text = "Stop"
+            setOnClickListener { stopAll(); log("Stopped.") }
+        })
+
+        logView = TextView(this).apply {
             textSize = 12f
-            setPadding(0, 28, 0, 0)
+            setPadding(0, 24, 0, 0)
             setTextIsSelectable(true)
         }
-        root.addView(statusText)
+        root.addView(logView)
+
         setContentView(ScrollView(this).apply { addView(root) })
-
-        statusText.text = "Device: ${Build.MODEL} (Android ${Build.VERSION.RELEASE}) | Ready to pick a song."
-    }
-
-    private fun addSlider(parent: LinearLayout, label: String, max: Int, start: Int, onChange: (Int) -> Unit) {
-        parent.addView(TextView(this).apply { text = "\n$label" })
-        parent.addView(SeekBar(this).apply {
-            this.max = max
-            progress = start
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) { onChange(v) }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
+        log("Device: ${Build.MODEL} | Android ${Build.VERSION.RELEASE}")
+        log("isHapticPlaybackSupported: $supported")
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 2001 && resultCode == RESULT_OK) {
+        if (requestCode == 3001 && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
             selectedUri = uri
-            songTitleText.text = queryName(uri)
-            prepareSong(uri)
+            val name = queryName(uri)
+            fileLabel.text = "Selected file: $name"
+            log("Picked: $name")
         }
     }
 
-    private fun prepareSong(uri: Uri) {
-        stopPlayback()
-        pausedAtMs = 0L
-        playPauseBtn.isEnabled = false
-        seekBar.isEnabled = false
-        statusText.text = "Loading track..."
+    private fun buildAttrs(): AudioAttributes {
+        return AudioAttributes.Builder()
+            .setUsage(selectedUsage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setHapticChannelsMuted(false)
+            .build()
+    }
 
-        thread {
-            try {
-                val p = HapticAudioPlayer(
-                    context = this,
-                    uri = uri,
-                    dsp = dsp,
-                    onInfo = { msg -> runOnUiThread { statusText.text = msg } },
-                    onCompleted = {
-                        runOnUiThread {
-                            handler.removeCallbacks(uiTick)
-                            pausedAtMs = 0L
-                            seekBar.progress = 0
-                            playPauseBtn.text = "Play"
-                            timeText.text = "0:00 / ${fmtTime(player?.durationMs ?: 0L)}"
-                        }
-                    },
-                    onError = { err ->
-                        runOnUiThread {
-                            handler.removeCallbacks(uiTick)
-                            playPauseBtn.text = "Play"
-                            statusText.text = "Error: $err"
-                        }
-                    }
-                )
-                val dur = p.probeDuration().coerceAtLeast(1000L)
-                runOnUiThread {
-                    player = p
-                    seekBar.max = dur.toInt()
-                    seekBar.progress = 0
-                    seekBar.isEnabled = true
-                    playPauseBtn.isEnabled = true
-                    playPauseBtn.text = "Play"
-                    timeText.text = "0:00 / ${fmtTime(dur)}"
-                    statusText.text = "Ready (${fmtTime(dur)}) — tap Play!"
-                }
-            } catch (t: Throwable) {
-                runOnUiThread { statusText.text = "Load error: ${t.message}" }
+    private fun playWithMediaPlayer() {
+        val uri = selectedUri
+        if (uri == null) {
+            log("Pick MiRemix.ogg first!")
+            return
+        }
+        stopAll()
+        try {
+            val attrs = buildAttrs()
+            val m = MediaPlayer()
+            m.setAudioAttributes(attrs)
+            m.setDataSource(this, uri)
+            m.setOnErrorListener { _, what, extra ->
+                log("MediaPlayer ERROR: what=$what extra=$extra")
+                true
             }
+            m.setOnCompletionListener { log("MediaPlayer finished.") }
+            m.prepare()
+            val tracks = try { m.trackInfo.size } catch (_: Throwable) { -1 }
+            m.start()
+            mp = m
+            log("PLAYING MediaPlayer (usage=$selectedUsage, hapticMuted=${attrs.areHapticChannelsMuted()}, tracks=$tracks)")
+        } catch (t: Throwable) {
+            log("MediaPlayer FAILED: $t")
         }
     }
 
-    private fun togglePlayPause() {
-        val p = player ?: return
-        if (p.isPlaying) {
-            pausedAtMs = p.currentPositionMs
-            p.stop()
-            handler.removeCallbacks(uiTick)
-            playPauseBtn.text = "Play"
-        } else {
-            startFrom(pausedAtMs)
+    private fun playWithRingtoneApi() {
+        val uri = selectedUri
+        if (uri == null) {
+            log("Pick MiRemix.ogg first!")
+            return
+        }
+        stopAll()
+        try {
+            val attrs = buildAttrs()
+            val r = RingtoneManager.getRingtone(this, uri)
+            if (r == null) {
+                log("RingtoneManager returned null")
+                return
+            }
+            r.audioAttributes = attrs
+            r.play()
+            ringtone = r
+            log("PLAYING Ringtone API (usage=$selectedUsage, hapticMuted=${attrs.areHapticChannelsMuted()})")
+        } catch (t: Throwable) {
+            log("Ringtone API FAILED: $t")
         }
     }
 
-    private fun startFrom(ms: Long) {
-        val p = player ?: return
-        p.start(ms)
-        playPauseBtn.text = "Pause"
-        handler.removeCallbacks(uiTick)
-        handler.post(uiTick)
-    }
-
-    private fun stopPlayback() {
-        handler.removeCallbacks(uiTick)
-        player?.stop()
-        player = null
+    private fun playSystemMiRemix() {
+        stopAll()
+        val paths = listOf(
+            "/system/media/audio/ringtones/MiRemix.ogg",
+            "/product/media/audio/ringtones/MiRemix.ogg"
+        )
+        val found = paths.firstOrNull { File(it).exists() }
+        if (found == null) {
+            log("System MiRemix.ogg not found at standard paths.")
+            return
+        }
+        try {
+            val attrs = buildAttrs()
+            val m = MediaPlayer()
+            m.setAudioAttributes(attrs)
+            m.setDataSource(found)
+            m.setOnErrorListener { _, what, extra ->
+                log("System MP ERROR: what=$what extra=$extra")
+                true
+            }
+            m.setOnCompletionListener { log("System MP finished.") }
+            m.prepare()
+            m.start()
+            mp = m
+            log("PLAYING $found (usage=$selectedUsage, hapticMuted=${attrs.areHapticChannelsMuted()})")
+        } catch (t: Throwable) {
+            log("System MP FAILED: $t")
+        }
     }
 
     private fun queryName(uri: Uri): String {
@@ -258,16 +236,11 @@ class MainActivity : Activity() {
             val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (c.moveToFirst() && idx >= 0) return c.getString(idx)
         }
-        return uri.lastPathSegment ?: "Selected Song"
-    }
-
-    private fun fmtTime(ms: Long): String {
-        val sec = (ms / 1000L).coerceAtLeast(0L)
-        return "%d:%02d".format(sec / 60L, sec % 60L)
+        return uri.lastPathSegment ?: "Selected File"
     }
 
     override fun onDestroy() {
-        stopPlayback()
+        stopAll()
         super.onDestroy()
     }
 }
