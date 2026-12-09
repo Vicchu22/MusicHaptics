@@ -2,9 +2,6 @@ package com.vchu.musichaptics
 
 import android.app.Activity
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.audiofx.HapticGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,9 +13,11 @@ import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
 
-    private var mediaPlayer: MediaPlayer? = null
+    private var streamPlayer: PcmStreamPlayer? = null
     private lateinit var hapticPlayer: HapticPlayer
     private var selectedUri: Uri? = null
+    private var songDurationMs = 0L
+    private var pausedAtMs = 0L
     private var events: List<HapticEvent> = emptyList()
     private var nextEventIdx = 0
     private var isSeeking = false
@@ -38,12 +37,12 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val syncTick = object : Runnable {
         override fun run() {
-            val mp = mediaPlayer
-            if (mp != null && mp.isPlaying) {
-                val pos = mp.currentPosition.toLong()
+            val sp = streamPlayer
+            if (sp != null && sp.isPlaying) {
+                val pos = sp.currentPositionMs
                 if (!isSeeking) {
-                    seekBar.progress = pos.toInt()
-                    timeText.text = "${fmtTime(pos)} / ${fmtTime(mp.duration.toLong())}"
+                    seekBar.progress = pos.toInt().coerceIn(0, seekBar.max)
+                    timeText.text = "${fmtTime(pos)} / ${fmtTime(songDurationMs)}"
                 }
 
                 val targetPos = pos + syncOffsetMs
@@ -99,15 +98,16 @@ class MainActivity : Activity() {
             setPadding(0, 24, 0, 8)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) timeText.text = "${fmtTime(p.toLong())} / ${fmtTime(sb?.max?.toLong() ?: 0L)}"
+                    if (fromUser) timeText.text = "${fmtTime(p.toLong())} / ${fmtTime(songDurationMs)}"
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     isSeeking = false
-                    mediaPlayer?.let { mp ->
-                        val p = sb?.progress ?: 0
-                        mp.seekTo(p)
-                        nextEventIdx = findEventIndex(p.toLong() + syncOffsetMs)
+                    val newPos = (sb?.progress ?: 0).toLong()
+                    pausedAtMs = newPos
+                    nextEventIdx = findEventIndex(newPos + syncOffsetMs)
+                    if (streamPlayer?.isPlaying == true) {
+                        startFrom(newPos)
                     }
                 }
             })
@@ -161,9 +161,8 @@ class MainActivity : Activity() {
 
         setContentView(ScrollView(this).apply { addView(root) })
 
-        val hgOk = try { HapticGenerator.isAvailable() } catch (_: Throwable) { false }
         statusText.text = "Device: ${Build.MODEL} (Android ${Build.VERSION.RELEASE})\n" +
-            "HapticGenerator: $hgOk | Thud: ${hapticPlayer.hasThud} | Click: ${hapticPlayer.hasClick} | Amp: ${hapticPlayer.hasAmplitude}"
+            "Prebaked Heavy=${hapticPlayer.hasPreHeavy} | Click=${hapticPlayer.hasPreClick} | Tick=${hapticPlayer.hasPreTick} | Amp=${hapticPlayer.hasAmplitude}"
     }
 
     private fun addSlider(parent: LinearLayout, label: String, max: Int, start: Int, onChange: (Int) -> Unit) {
@@ -183,6 +182,9 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 2001 && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Throwable) {}
             selectedUri = uri
             songTitleText.text = queryName(uri)
             loadAndAnalyze(uri)
@@ -191,6 +193,7 @@ class MainActivity : Activity() {
 
     private fun loadAndAnalyze(uri: Uri) {
         stopPlayback()
+        pausedAtMs = 0L
         playPauseBtn.isEnabled = false
         seekBar.isEnabled = false
         statusText.text = "Analyzing audio frequencies..."
@@ -198,41 +201,50 @@ class MainActivity : Activity() {
         thread {
             try {
                 val res = SongAnalyzer.analyze(this, uri, mixMode, bassSens, detailSens)
-                val mp = MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    setDataSource(this@MainActivity, uri)
-                    prepare()
-                    setOnCompletionListener {
-                        handler.removeCallbacks(syncTick)
-                        hapticPlayer.cancel()
-                        playPauseBtn.text = "Play"
-                        seekBar.progress = 0
-                        nextEventIdx = 0
+                val dur = if (res.durationMs > 0L) res.durationMs else (res.events.lastOrNull()?.timeMs ?: 30_000L)
+                val sp = PcmStreamPlayer(
+                    context = this,
+                    uri = uri,
+                    durationMs = dur,
+                    onPositionMs = { pos -> pausedAtMs = pos },
+                    onCompleted = {
+                        runOnUiThread {
+                            handler.removeCallbacks(syncTick)
+                            hapticPlayer.cancel()
+                            pausedAtMs = 0L
+                            nextEventIdx = 0
+                            seekBar.progress = 0
+                            playPauseBtn.text = "Play"
+                            timeText.text = "0:00 / ${fmtTime(songDurationMs)}"
+                        }
+                    },
+                    onError = { err ->
+                        runOnUiThread {
+                            handler.removeCallbacks(syncTick)
+                            hapticPlayer.cancel()
+                            playPauseBtn.text = "Play"
+                            statusText.text = "Playback error: $err"
+                        }
                     }
-                }
+                )
 
                 val thuds = res.events.count { it.kind == HapticKind.THUD || it.kind == HapticKind.HEAVY }
                 val clicks = res.events.count { it.kind == HapticKind.CLICK || it.kind == HapticKind.TICK }
                 val buzzes = res.events.count { it.kind == HapticKind.BASS_BUZZ }
 
                 runOnUiThread {
-                    mediaPlayer = mp
+                    streamPlayer = sp
+                    songDurationMs = dur
                     events = res.events
                     nextEventIdx = 0
-                    seekBar.max = mp.duration
+                    seekBar.max = dur.toInt().coerceAtLeast(1000)
                     seekBar.progress = 0
                     seekBar.isEnabled = true
                     playPauseBtn.isEnabled = true
                     playPauseBtn.text = "Play"
-                    timeText.text = "0:00 / ${fmtTime(mp.duration.toLong())}"
-                    statusText.text = "Ready! ${res.events.size} haptic cues " +
-                        "(Punchy: $thuds, Detail: $clicks, Bass Buzz: $buzzes)\n" +
-                        "Thud=${hapticPlayer.hasThud}, Click=${hapticPlayer.hasClick}, Amp=${hapticPlayer.hasAmplitude}"
+                    timeText.text = "0:00 / ${fmtTime(dur)}"
+                    statusText.text = "Ready! ${res.events.size} cues (Punchy: $thuds, Detail: $clicks, Buzz: $buzzes)\n" +
+                        "Prebaked Heavy=${hapticPlayer.hasPreHeavy}, Click=${hapticPlayer.hasPreClick}, Tick=${hapticPlayer.hasPreTick}, Amp=${hapticPlayer.hasAmplitude}"
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
@@ -243,26 +255,32 @@ class MainActivity : Activity() {
     }
 
     private fun togglePlayPause() {
-        val mp = mediaPlayer ?: return
-        if (mp.isPlaying) {
-            mp.pause()
+        val sp = streamPlayer ?: return
+        if (sp.isPlaying) {
+            pausedAtMs = sp.currentPositionMs
+            sp.stop()
             handler.removeCallbacks(syncTick)
             hapticPlayer.cancel()
             playPauseBtn.text = "Play"
         } else {
-            nextEventIdx = findEventIndex(mp.currentPosition.toLong() + syncOffsetMs)
-            mp.start()
-            playPauseBtn.text = "Pause"
-            handler.post(syncTick)
+            startFrom(pausedAtMs)
         }
+    }
+
+    private fun startFrom(ms: Long) {
+        val sp = streamPlayer ?: return
+        nextEventIdx = findEventIndex(ms + syncOffsetMs)
+        sp.start(ms)
+        playPauseBtn.text = "Pause"
+        handler.removeCallbacks(syncTick)
+        handler.post(syncTick)
     }
 
     private fun stopPlayback() {
         handler.removeCallbacks(syncTick)
         hapticPlayer.cancel()
-        try { mediaPlayer?.stop() } catch (_: Throwable) {}
-        try { mediaPlayer?.release() } catch (_: Throwable) {}
-        mediaPlayer = null
+        streamPlayer?.stop()
+        streamPlayer = null
     }
 
     private fun findEventIndex(timeMs: Long): Int {

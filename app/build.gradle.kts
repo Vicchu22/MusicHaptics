@@ -11,8 +11,8 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 34
-        versionCode = 7
-        versionName = "6.0-player"
+        versionCode = 8
+        versionName = "6.1-audiotrack"
     }
 
     signingConfigs.getByName("debug") {
