@@ -11,15 +11,12 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.widget.*
-import com.apprichtap.haptic.RichTapPlayer
-import com.apprichtap.haptic.RichTapUtils
-import com.apprichtap.haptic.sync.SyncCallback
 import java.io.File
 
 class MainActivity : Activity() {
 
     private var mediaPlayer: MediaPlayer? = null
-    private var hapticPlayer: RichTapPlayer? = null
+    private var hapticPlayer: RichTapSdk? = null
     private var activeHeFile: File? = null
     private var songDurationMs = 0
     private var isSeeking = false
@@ -50,17 +47,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private val syncCallback = object : SyncCallback {
-        override fun getCurrentPosition(): Int {
-            val pos = mediaPlayer?.currentPosition ?: 0
-            return (pos + syncOffsetMs).coerceAtLeast(0)
-        }
-
-        override fun getDuration(): Int {
-            return mediaPlayer?.duration ?: songDurationMs
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // (demo app never calls RichTapUtils.init - removed to match it exactly)
@@ -77,7 +63,7 @@ class MainActivity : Activity() {
         })
 
         val rtSupported = try {
-            RichTapUtils.getInstance().isSupportedRichTap()
+            RichTapSdk.isSupported(this)
         } catch (_: Throwable) {
             false
         }
@@ -276,8 +262,10 @@ class MainActivity : Activity() {
         hapticPlayer = null
 
         try {
-            val hp = RichTapPlayer.create(this)
-            hp.setDataSource(heFile, strengthAmp, 0, syncCallback)
+            val hp = RichTapSdk.create(this,
+                { ((mediaPlayer?.currentPosition ?: 0) + syncOffsetMs).coerceAtLeast(0) },
+                { mediaPlayer?.duration ?: songDurationMs })
+            hp.setData(heFile, strengthAmp, 0)
             hp.prepare()
             hapticPlayer = hp
             statusText.text = "RichTapPlayer READY! (Official SDK | Strength=$strengthAmp | ${heFile.length()} bytes)"
@@ -332,7 +320,6 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         releasePlayers()
-        try { RichTapUtils.getInstance().quit() } catch (_: Throwable) {}
         super.onDestroy()
     }
 }
