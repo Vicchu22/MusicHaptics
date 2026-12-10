@@ -75,7 +75,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "RichTap Music Player (v15 FFT)"
+            text = "RichTap Music Player (v16 AAC Curves)"
             textSize = 21f
             setPadding(0, 0, 0, 8)
         })
@@ -157,8 +157,8 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply { text = "\nRichTap Musical Mode (tap Re-Analyze after):"; textSize = 14f })
         val rg = RadioGroup(this)
         listOf(
-            "Full Musical Mix (Kicks + Snares + Bass Curves)",
-            "Crisp Percussion Only (No Continuous Buzz)",
+            "AAC Full Groove (Kicks + Sub Booms + Snares)",
+            "Crisp Resonant Taps Only (Freq 45)",
             "Deep Bass & Drops Focus"
         ).forEachIndexed { idx, label ->
             rg.addView(RadioButton(this).apply { id = 900 + idx; text = label })
@@ -272,7 +272,7 @@ class MainActivity : Activity() {
                     playPauseBtn.text = "Play"
                     timeText.text = "0:00 / ${fmtTime(dur)}"
                     statusText.text = "Ready! ${res.chunks.size} pre-compiled chunks\n" +
-                        "Kicks: ${res.kickCount} | Snares: ${res.snareCount} | Bass Curves: ${res.bassCurveCount} | Hi-Hats: ${res.detailCount}"
+                        "AAC Kicks: ${res.kickCount} | Sub Booms: ${res.bassCurveCount} | Snares: ${res.snareCount} | Sparkles: ${res.detailCount}"
                 }
             } catch (t: Throwable) {
                 runOnUiThread { statusText.text = "Analyze error: ${t.message}" }

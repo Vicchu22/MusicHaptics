@@ -13,19 +13,18 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-data class CurvePt(
-    val timeMs: Int,
-    val intensity: Float, // 0.0..1.0
-    val freqOffset: Int   // -30..30
-)
+enum class AacInstrument {
+    KICK_DROP,   // AAC 149ms Freq 50 pitch-drop (0 -> -39) — main beat punch
+    SUB_BOOM,    // AAC 240ms Freq 30 deep boom (-30 -> -31 -> -29 -> -30) — heavy drops & bass
+    SNARE_TAP,   // AAC transient Freq 45 — resonant crisp snare / rhythm
+    HI_SPARKLE   // AAC transient Freq 100 — bright accent / hi-hat
+}
 
-data class HeEvent(
+data class AacEvent(
     val timeMs: Long,
-    val isContinuous: Boolean,
-    val durationMs: Int,
-    val intensity: Int,   // 1..100
-    val frequency: Int,   // 0..100
-    val curve: List<CurvePt> = emptyList()
+    val instrument: AacInstrument,
+    val intensity: Int, // 30..100
+    var durationMs: Int // 0 for transient, 105..240 for continuous (trimmed cleanly before next event)
 )
 
 data class HeChunk(
@@ -46,12 +45,14 @@ data class RichTapTrack(
 )
 
 /**
- * Musical FFT + Dynamic-Gravity RichTap Analyzer:
- * - Uses 1024-point Hann-windowed FFT (512-sample hop, ~11ms resolution)
- * - Preserves true song loudness ("gravity"): quiet intros stay delicate, chorus drops hit heavy
- * - Separates percussive broadband attacks (kick, snare, hi-hat) from sustained bass/808 swells
- * - Shapes continuous RichTap curves directly from the real bass amplitude envelope
- * - Pre-compiles every chunk into a native DynamicEffect for < 1ms playback trigger latency
+ * AAC-Calibrated Musical RichTap Analyzer (v16):
+ * Uses the exact 4 RichTap curve recipes extracted from AAC's official music1.he / music2.he:
+ *   1. KICK_DROP:  149ms continuous, Freq=50, 1ms instant attack + 32ms pitch drop (0 -> -39)
+ *   2. SUB_BOOM:   240ms continuous, Freq=30, 1ms instant attack + deep -30 sub sustain
+ *   3. SNARE_TAP:  transient, Freq=45 (Xiaomi X-axis resonant sweet spot)
+ *   4. HI_SPARKLE: transient, Freq=100 (crisp high accent)
+ * Packs 16 events per pre-compiled DynamicEffect chunk (matching music1.he / music2.he)
+ * and trims continuous durations cleanly so no two events ever collide.
  */
 object RichTapAnalyzer {
 
@@ -109,7 +110,7 @@ object RichTapAnalyzer {
     fun analyze(
         context: Context,
         uri: Uri,
-        mode: Int,      // 0 = Full Musical Mix, 1 = Crisp Percussion Only, 2 = Deep Bass & Drops
+        mode: Int,      // 0 = AAC Full Groove (Kicks + Sub Booms + Snares), 1 = Crisp Taps Only, 2 = Heavy Bass & Drops
         bassSens: Int,  // 0..100
         detailSens: Int // 0..100
     ): RichTapTrack {
@@ -144,11 +145,11 @@ object RichTapAnalyzer {
         val hzPerBin = sampleRate.toFloat() / FFT_SIZE.toFloat()
         fun binFor(hz: Float) = (hz / hzPerBin).toInt().coerceIn(1, FFT_SIZE / 2 - 1)
 
-        val bSubLo = binFor(35f);   val bSubHi = binFor(120f)    // Kick + 808 sub
-        val bBassHi = binFor(220f)                                // Bass body
-        val bSnareLo = binFor(220f); val bSnareHi = binFor(1800f) // Snare body
-        val bSnapLo = binFor(1800f); val bSnapHi = binFor(5500f)  // Snare crack / clap
-        val bHatLo = binFor(6000f);  val bHatHi = binFor(13000f)  // Hi-hats / sparkle
+        val bSubLo = binFor(32f);    val bSubHi = binFor(115f)
+        val bBassHi = binFor(210f)
+        val bSnareLo = binFor(220f); val bSnareHi = binFor(1700f)
+        val bSnapLo = binFor(1700f); val bSnapHi = binFor(5500f)
+        val bHatLo = binFor(6500f);  val bHatHi = binFor(13000f)
 
         val ringBuf = FloatArray(FFT_SIZE)
         var ringFill = 0
@@ -197,7 +198,6 @@ object RichTapAnalyzer {
             eTotal.add(sqrt(rmsSum / FFT_SIZE))
             eSub.add(subE / max(1, bBassHi - bSubLo + 1))
             fKick.add(kickFlux / max(1, bSubHi - bSubLo + 1))
-            // True snare/clap has BOTH body and upper crack (ignores smooth vocals!)
             val snareScore = sqrt((snareBodyFlux / max(1, bSnareHi - bSnareLo + 1)) *
                 (snareSnapFlux / max(1, bSnapHi - bSnapLo + 1)))
             fSnare.add(snareScore)
@@ -267,31 +267,30 @@ object RichTapAnalyzer {
         val refSnare = pct(fSnare, 96)
         val refHat = pct(fHat, 96)
 
-        // Smooth macro loudness ("gravity") over ~1.2s so chorus drops feel massive & verses stay subtle
+        // Macro song gravity (1.0s window) so loud drops hit full 100 and quiet intros stay gentle
         val gravity = FloatArray(nFrames)
-        val gWin = max(1, (600.0 / hopMs).toInt())
+        val gWin = max(1, (500.0 / hopMs).toInt())
         for (i in 0 until nFrames) {
             var sum = 0f
             val lo = max(0, i - gWin)
             val hi = min(nFrames - 1, i + gWin)
             for (k in lo..hi) sum += eTotal[k]
-            gravity[i] = ((sum / (hi - lo + 1)) / refTotal).coerceIn(0.15f, 1.15f)
+            gravity[i] = ((sum / (hi - lo + 1)) / refTotal).coerceIn(0.20f, 1.15f)
         }
 
-        val kickThresh = 2.55f - 1.25f * (bassSens / 100f)    // 2.55 .. 1.30
-        val snareThresh = 2.85f - 1.35f * (detailSens / 100f) // 2.85 .. 1.50
-        val hatThresh = 3.20f - 1.40f * (detailSens / 100f)
+        val kickThresh = 2.35f - 1.15f * (bassSens / 100f)    // 2.35 .. 1.20
+        val snareThresh = 2.65f - 1.25f * (detailSens / 100f) // 2.65 .. 1.40
+        val hatThresh = 3.10f - 1.30f * (detailSens / 100f)
 
-        val events = ArrayList<HeEvent>(600)
-        var kickCnt = 0; var snareCnt = 0; var bassCnt = 0; var detailCnt = 0
-        var lastEventEndMs = -200L
-        var lastKickMs = -200L
+        val events = ArrayList<AacEvent>(700)
+        var lastEventMs = -300L
+        val localWin = max(4, (320.0 / hopMs).toInt())
 
-        val localWin = max(4, (350.0 / hopMs).toInt())
         var i = 2
         while (i < nFrames - 2) {
             val tMs = (i * hopMs).toLong()
             val grav = gravity[i]
+            val subNorm = eSub[i] / refSub
 
             val lo = max(0, i - localWin)
             val hi = min(nFrames - 1, i + localWin)
@@ -306,120 +305,126 @@ object RichTapAnalyzer {
             val pkS = fSnare[i] > fSnare[i - 1] && fSnare[i] >= fSnare[i + 1]
             val pkH = fHat[i] > fHat[i - 1] && fHat[i] >= fHat[i + 1]
 
-            // 1. Kick drum (deep resonant punch scaled by song gravity!)
-            val subNorm = eSub[i] / refSub
-            if (pkK && fKick[i] > mK * kickThresh && subNorm > 0.18f && tMs >= lastEventEndMs + 95L) {
-                val rawPower = ((fKick[i] / refKick) * 0.55f + subNorm * 0.45f) * (0.45f + 0.65f * grav)
-                val intensity = (rawPower * 95f).toInt().coerceIn(32, 100)
-                val freq = if (intensity > 78) 20 else if (intensity > 55) 28 else 36
-                events.add(HeEvent(tMs, false, 0, intensity, freq))
-                kickCnt++
-                lastEventEndMs = tMs + 35L
-                lastKickMs = tMs
-                i += max(3, (95.0 / hopMs).toInt())
+            // 1. Kick / Bass Hit -> AAC's exact SUB_BOOM (240ms) or KICK_DROP (149ms)!
+            if (pkK && fKick[i] > mK * kickThresh && subNorm > 0.16f && tMs - lastEventMs >= 110L) {
+                val power = ((fKick[i] / refKick) * 0.50f + subNorm * 0.50f) * (0.50f + 0.60f * grav)
+                val intensity = (power * 105f).toInt().coerceIn(55, 100)
+
+                // Check if sub-bass sustains strongly right after the kick -> AAC 240ms SUB_BOOM
+                val lookAhead = min(nFrames - 1, i + max(3, (80.0 / hopMs).toInt()))
+                val sustainedSub = (eSub[lookAhead] / refSub) > 0.52f && grav > 0.55f
+
+                if (mode == 1) {
+                    events.add(AacEvent(tMs, AacInstrument.SNARE_TAP, intensity, 0))
+                } else if (sustainedSub || (mode == 2 && intensity >= 82)) {
+                    events.add(AacEvent(tMs, AacInstrument.SUB_BOOM, intensity, 240))
+                } else {
+                    events.add(AacEvent(tMs, AacInstrument.KICK_DROP, intensity, 149))
+                }
+                lastEventMs = tMs
+                i += max(3, (110.0 / hopMs).toInt())
                 continue
             }
 
-            // 2. Real envelope-following sustained bass / 808 curve (Mixed or Bass Focus)
-            if (mode != 1 && tMs >= lastEventEndMs + 100L && tMs >= lastKickMs + 130L && subNorm > 0.52f && grav > 0.35f) {
-                var j = i + 1
-                var peakS = subNorm
-                val maxFrames = (480.0 / hopMs).toInt()
-                while (j < nFrames && (j - i) < maxFrames && (eSub[j] / refSub) > 0.38f) {
-                    peakS = max(peakS, eSub[j] / refSub)
-                    if (fKick[j] > mK * kickThresh * 1.05f) break // Cut cleanly before next kick
-                    j++
-                }
-                val durMs = ((j - i) * hopMs).toInt()
-                if (durMs >= 160) {
-                    val baseInt = (peakS * (0.45f + 0.6f * grav) * 78f).toInt().coerceIn(28, 86)
-                    // Build 4-point curve directly from the song's real bass contour
-                    val idx1 = i + (j - i) / 3
-                    val idx2 = i + ((j - i) * 2) / 3
-                    val p1 = ((eSub[idx1] / refSub) / max(peakS, 0.01f)).coerceIn(0.3f, 1.0f)
-                    val p2 = ((eSub[idx2] / refSub) / max(peakS, 0.01f)).coerceIn(0.25f, 1.0f)
-                    val curve = listOf(
-                        CurvePt(0, 0.0f, 0),
-                        CurvePt(durMs / 3, p1, 6),
-                        CurvePt((durMs * 2) / 3, p2, -6),
-                        CurvePt(durMs, 0.0f, 0)
-                    )
-                    events.add(HeEvent(tMs, true, durMs, baseInt, 28, curve))
-                    bassCnt++
-                    lastEventEndMs = tMs + durMs.toLong() + 35L
-                    i = j
-                    continue
-                }
-            }
-
-            // 3. Snare / Clap (crisp mid-high snap, scaled by song gravity)
+            // 2. Snare / Clap / Mid Rhythm -> AAC's exact Freq=45 transient!
             if (mode != 2 && detailSens > 10 && pkS && fSnare[i] > mS * snareThresh &&
-                (fSnare[i] / refSnare) > 0.22f && tMs >= lastEventEndMs + 95L
+                (fSnare[i] / refSnare) > 0.20f && tMs - lastEventMs >= 110L
             ) {
-                val power = (fSnare[i] / refSnare) * (0.4f + 0.65f * grav)
-                val intensity = (power * 80f).toInt().coerceIn(28, 84)
-                events.add(HeEvent(tMs, false, 0, intensity, 56))
-                snareCnt++
-                lastEventEndMs = tMs + 30L
-                i += max(3, (90.0 / hopMs).toInt())
+                val power = (fSnare[i] / refSnare) * (0.45f + 0.65f * grav)
+                val intensity = (power * 100f).toInt().coerceIn(50, 100)
+                events.add(AacEvent(tMs, AacInstrument.SNARE_TAP, intensity, 0))
+                lastEventMs = tMs
+                i += max(3, (105.0 / hopMs).toInt())
                 continue
             }
 
-            // 4. Delicate hi-hat / percussion sparkle (like RichTapBounce light taps)
-            if (mode != 2 && detailSens > 40 && pkH && fHat[i] > mH * hatThresh &&
-                (fHat[i] / refHat) > 0.25f && tMs >= lastEventEndMs + 90L
+            // 3. Bright Accent / Hi-Hat -> AAC's exact Freq=100 transient!
+            if (mode != 2 && detailSens > 45 && pkH && fHat[i] > mH * hatThresh &&
+                (fHat[i] / refHat) > 0.28f && tMs - lastEventMs >= 110L
             ) {
-                val power = (fHat[i] / refHat) * (0.35f + 0.55f * grav)
-                val intensity = (power * 46f).toInt().coerceIn(18, 46)
-                events.add(HeEvent(tMs, false, 0, intensity, 84))
-                detailCnt++
-                lastEventEndMs = tMs + 25L
-                i += max(2, (80.0 / hopMs).toInt())
+                val power = (fHat[i] / refHat) * (0.40f + 0.55f * grav)
+                val intensity = (power * 85f).toInt().coerceIn(40, 85)
+                events.add(AacEvent(tMs, AacInstrument.HI_SPARKLE, intensity, 0))
+                lastEventMs = tMs
+                i += max(3, (100.0 / hopMs).toInt())
                 continue
             }
 
             i++
         }
 
-        // Pack into tight, non-overlapping HE 1.0 chunks (<= 10 events, <= 2200ms) & pre-compile DynamicEffects!
+        // Trim continuous durations cleanly before the next event (just like music2.he trims 149ms -> 114ms!)
+        for (idx in 0 until events.size - 1) {
+            val cur = events[idx]
+            if (cur.durationMs > 0) {
+                val gap = (events[idx + 1].timeMs - cur.timeMs - 10L).toInt()
+                if (gap < cur.durationMs) {
+                    cur.durationMs = gap.coerceAtLeast(80)
+                }
+            }
+        }
+
+        // Pack 16 events per chunk (exact music1.he / music2.he PatternList density!) & pre-compile
         val chunks = ArrayList<HeChunk>()
         var idx = 0
         while (idx < events.size) {
             val chunkStart = events[idx].timeMs
-            val group = ArrayList<HeEvent>(10)
-            while (idx < events.size && group.size < 10) {
+            val group = ArrayList<AacEvent>(16)
+            while (idx < events.size && group.size < 16) {
                 val ev = events[idx]
-                if (ev.timeMs - chunkStart > 2200L && group.isNotEmpty()) break
+                if (ev.timeMs - chunkStart > 5500L && group.isNotEmpty()) break
                 group.add(ev)
                 idx++
             }
             val lastEv = group.last()
-            val chunkEnd = lastEv.timeMs + if (lastEv.isContinuous) lastEv.durationMs.toLong() else 45L
-            val json = buildHeJson(chunkStart, group)
+            val chunkEnd = lastEv.timeMs + if (lastEv.durationMs > 0) lastEv.durationMs.toLong() else 40L
+            val json = buildAacHeJson(chunkStart, group)
             val compiled = RichTapBridge.compileEffect(json)
             chunks.add(HeChunk(chunkStart, chunkEnd, json, compiled, group.size))
         }
 
-        return RichTapTrack(chunks, actualDurMs, kickCnt, snareCnt, bassCnt, detailCnt)
+        val kickCnt = events.count { it.instrument == AacInstrument.KICK_DROP }
+        val boomCnt = events.count { it.instrument == AacInstrument.SUB_BOOM }
+        val snareCnt = events.count { it.instrument == AacInstrument.SNARE_TAP }
+        val hatCnt = events.count { it.instrument == AacInstrument.HI_SPARKLE }
+        return RichTapTrack(chunks, actualDurMs, kickCnt, snareCnt, boomCnt, hatCnt)
     }
 
-    private fun buildHeJson(baseTimeMs: Long, group: List<HeEvent>): String {
-        val sb = StringBuilder(512)
+    private fun buildAacHeJson(baseTimeMs: Long, group: List<AacEvent>): String {
+        val sb = StringBuilder(1024)
         sb.append("""{"Metadata":{"Version":1,"Created":"2026-01-01","Description":"MH"},"Pattern":[""")
         group.forEachIndexed { idx, ev ->
             if (idx > 0) sb.append(',')
             val rel = (ev.timeMs - baseTimeMs).coerceAtLeast(0L)
-            if (ev.isContinuous && ev.curve.isNotEmpty()) {
-                val dur = ev.durationMs.coerceAtLeast(100)
-                sb.append("""{"Event":{"Type":"continuous","RelativeTime":$rel,"Duration":$dur,"Parameters":{"Intensity":${ev.intensity},"Frequency":${ev.frequency},"Curve":[""")
-                ev.curve.forEachIndexed { ci, pt ->
-                    if (ci > 0) sb.append(',')
-                    val roundedInt = (pt.intensity * 100f).toInt() / 100f
-                    sb.append("""{"Time":${pt.timeMs},"Intensity":$roundedInt,"Frequency":${pt.freqOffset}}""")
+            when (ev.instrument) {
+                AacInstrument.KICK_DROP -> {
+                    // AAC exact music1.he / music2.he kick: 1ms attack + 32ms pitch drop (0 -> -39)
+                    val dur = ev.durationMs.coerceAtLeast(80)
+                    val dropT = min(32, dur - 10)
+                    sb.append("""{"Event":{"Type":"continuous","RelativeTime":$rel,"Duration":$dur,"Parameters":{"Intensity":${ev.intensity},"Frequency":50,"Curve":[""")
+                    sb.append("""{"Time":0,"Intensity":0,"Frequency":0},""")
+                    sb.append("""{"Time":1,"Intensity":1,"Frequency":0},""")
+                    sb.append("""{"Time":$dropT,"Intensity":1,"Frequency":-39},""")
+                    sb.append("""{"Time":$dur,"Intensity":0,"Frequency":-39}]}}}""")
                 }
-                sb.append("]}}}")
-            } else {
-                sb.append("""{"Event":{"Type":"transient","RelativeTime":$rel,"Parameters":{"Intensity":${ev.intensity},"Frequency":${ev.frequency}}}}""")
+                AacInstrument.SUB_BOOM -> {
+                    // AAC exact music1.he / music2.he heavy bass boom: 1ms attack + deep -30 sub sustain
+                    val dur = ev.durationMs.coerceAtLeast(105)
+                    val holdT = min(100, dur - 10)
+                    sb.append("""{"Event":{"Type":"continuous","RelativeTime":$rel,"Duration":$dur,"Parameters":{"Intensity":${ev.intensity},"Frequency":30,"Curve":[""")
+                    sb.append("""{"Time":0,"Intensity":0,"Frequency":-30},""")
+                    sb.append("""{"Time":1,"Intensity":1,"Frequency":-31},""")
+                    sb.append("""{"Time":$holdT,"Intensity":1,"Frequency":-29},""")
+                    sb.append("""{"Time":$dur,"Intensity":0,"Frequency":-30}]}}}""")
+                }
+                AacInstrument.SNARE_TAP -> {
+                    // AAC exact resonant snare/rhythm transient (Freq=45)
+                    sb.append("""{"Event":{"Type":"transient","RelativeTime":$rel,"Parameters":{"Intensity":${ev.intensity},"Frequency":45}}}""")
+                }
+                AacInstrument.HI_SPARKLE -> {
+                    // AAC exact bright accent transient (Freq=100)
+                    sb.append("""{"Event":{"Type":"transient","RelativeTime":$rel,"Parameters":{"Intensity":${ev.intensity},"Frequency":100}}}""")
+                }
             }
         }
         sb.append("]}")
