@@ -5,6 +5,14 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class HeChunk(
+    val startTimeMs: Long,
+    val endTimeMs: Long,
+    val json: String,
+    val compiled: Any?,
+    val eventCount: Int
+)
+
 data class HeLoadResult(
     val chunks: List<HeChunk>,
     val totalEvents: Int,

@@ -2,6 +2,8 @@ package com.vchu.musichaptics
 
 import android.app.Activity
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,22 +15,17 @@ import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
 
-    private var player: CleanStereoPlayer? = null
-    private var selectedUri: Uri? = null
+    private var mediaPlayer: MediaPlayer? = null
     private var chunks: List<HeChunk> = emptyList()
     private var nextChunkIdx = 0
     private var songDurationMs = 0L
-    private var pausedAtMs = 0L
     private var isSeeking = false
 
-    private var mixMode = 0
-    private var bassSens = 55
-    private var detailSens = 45
-    private var strengthAmp = 230
-    // Default +35ms lead compensates for AudioTrack + RichTap binder startup latency
-    private var syncOffsetMs = 35L
+    private var strengthAmp = 240
+    private var syncOffsetMs = 0L
 
     private lateinit var songTitleText: TextView
+    private lateinit var heTitleText: TextView
     private lateinit var statusText: TextView
     private lateinit var timeText: TextView
     private lateinit var offsetLabel: TextView
@@ -38,17 +35,16 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val syncTick = object : Runnable {
         override fun run() {
-            val p = player
-            if (p != null && p.isPlaying) {
-                val pos = p.currentPositionMs
-                pausedAtMs = pos
+            val mp = mediaPlayer
+            if (mp != null && mp.isPlaying) {
+                val pos = mp.currentPosition.toLong()
                 if (!isSeeking) {
                     seekBar.progress = pos.toInt().coerceIn(0, seekBar.max)
                     timeText.text = "${fmtTime(pos)} / ${fmtTime(songDurationMs)}"
                 }
 
                 val targetPos = pos + syncOffsetMs
-                while (nextChunkIdx < chunks.size && chunks[nextChunkIdx].startTimeMs < targetPos - 90L) {
+                while (nextChunkIdx < chunks.size && chunks[nextChunkIdx].startTimeMs < targetPos - 80L) {
                     nextChunkIdx++
                 }
                 if (nextChunkIdx < chunks.size && chunks[nextChunkIdx].startTimeMs <= targetPos) {
@@ -61,7 +57,7 @@ class MainActivity : Activity() {
                     }
                     if (err != null) statusText.text = "RichTap error: $err"
                 }
-                handler.postDelayed(this, 8L)
+                handler.postDelayed(this, 6L)
             }
         }
     }
@@ -75,20 +71,20 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "RichTap Music Player (v18 + .he Loader)"
-            textSize = 21f
+            text = "RichTap .he Player (v19)"
+            textSize = 22f
             setPadding(0, 0, 0, 8)
         })
 
         val rtOk = RichTapBridge.isSupported()
         root.addView(TextView(this).apply {
-            text = "MIUI RichTap Engine: ${if (rtOk) "READY" else "NOT FOUND"}"
+            text = "MIUI RichTap Engine: ${if (rtOk) "READY" else "NOT FOUND"} (${Build.MODEL})"
             textSize = 13f
-            setPadding(0, 0, 0, 12)
+            setPadding(0, 0, 0, 14)
         })
 
         root.addView(Button(this).apply {
-            text = "Test RichTap Engine (Kick + Snare + Bass Sweep)"
+            text = "Test RichTap Engine"
             setOnClickListener {
                 val err = RichTapBridge.playHeJson(RichTapBridge.demoHeJson(), strengthAmp)
                 statusText.text = err?.let { "Demo error: $it" } ?: "RichTap demo OK!"
@@ -96,14 +92,14 @@ class MainActivity : Activity() {
         })
 
         songTitleText = TextView(this).apply {
-            text = "\nNo song selected"
-            textSize = 15f
-            setPadding(0, 8, 0, 12)
+            text = "\n1. Song: None selected"
+            textSize = 14f
+            setPadding(0, 10, 0, 6)
         }
         root.addView(songTitleText)
 
         root.addView(Button(this).apply {
-            text = "Pick Any Song (MP3 / FLAC / OGG / M4A)"
+            text = "Pick Audio File (MP3 / FLAC / M4A)"
             setOnClickListener {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -113,8 +109,15 @@ class MainActivity : Activity() {
             }
         })
 
+        heTitleText = TextView(this).apply {
+            text = "\n2. Haptics (.he): None loaded"
+            textSize = 14f
+            setPadding(0, 10, 0, 6)
+        }
+        root.addView(heTitleText)
+
         root.addView(Button(this).apply {
-            text = "Load Pre-Baked .he File (Python / Termux)"
+            text = "Load .he / .he.json File"
             setOnClickListener {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -126,7 +129,7 @@ class MainActivity : Activity() {
 
         seekBar = SeekBar(this).apply {
             isEnabled = false
-            setPadding(0, 24, 0, 8)
+            setPadding(0, 28, 0, 8)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     if (fromUser) timeText.text = "${fmtTime(p.toLong())} / ${fmtTime(songDurationMs)}"
@@ -134,11 +137,10 @@ class MainActivity : Activity() {
                 override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     isSeeking = false
-                    val newPos = (sb?.progress ?: 0).toLong()
-                    pausedAtMs = newPos
+                    val newPos = (sb?.progress ?: 0)
                     RichTapBridge.stop()
-                    nextChunkIdx = findChunkIndex(newPos + syncOffsetMs)
-                    if (player?.isPlaying == true) startFrom(newPos)
+                    mediaPlayer?.seekTo(newPos)
+                    nextChunkIdx = findChunkIndex(newPos.toLong() + syncOffsetMs)
                 }
             })
         }
@@ -151,49 +153,36 @@ class MainActivity : Activity() {
         }
         root.addView(timeText)
 
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         playPauseBtn = Button(this).apply {
             text = "Play"
             isEnabled = false
             setOnClickListener { togglePlayPause() }
         }
-        val reanalyzeBtn = Button(this).apply {
-            text = "Re-Analyze"
-            setOnClickListener { selectedUri?.let { loadAndAnalyze(it) } }
-        }
-        row.addView(playPauseBtn)
-        row.addView(reanalyzeBtn)
-        root.addView(row)
+        root.addView(playPauseBtn)
 
-        root.addView(TextView(this).apply { text = "\nRichTap Musical Mode (tap Re-Analyze after):"; textSize = 14f })
-        val rg = RadioGroup(this)
-        listOf(
-            "AAC Full Groove (Kicks + Sub Booms + Snares)",
-            "Crisp Resonant Taps Only (Freq 45)",
-            "Deep Bass & Drops Focus"
-        ).forEachIndexed { idx, label ->
-            rg.addView(RadioButton(this).apply { id = 900 + idx; text = label })
-        }
-        rg.check(900)
-        rg.setOnCheckedChangeListener { _, checkedId -> mixMode = checkedId - 900 }
-        root.addView(rg)
-
-        addSlider(root, "Live Strength (40 - 255)", 215, 190) {
-            strengthAmp = 40 + it
-            RichTapBridge.updateLiveAmplitude(strengthAmp)
-        }
-        addSlider(root, "Bass / Kick Sensitivity (Re-Analyze after)", 100, bassSens) { bassSens = it }
-        addSlider(root, "Snare / Hi-Hat Detail (Re-Analyze after)", 100, detailSens) { detailSens = it }
-
-        offsetLabel = TextView(this).apply { text = "\nSync Offset: +35 ms (left = later, right = earlier)" }
-        root.addView(offsetLabel)
+        root.addView(TextView(this).apply { text = "\nLive Strength (40 - 255)" })
         root.addView(SeekBar(this).apply {
-            max = 400
-            progress = 235 // +35ms default
+            max = 215
+            progress = 200
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) {
-                    syncOffsetMs = (v - 200).toLong()
-                    val sign = if (syncOffsetMs >= 0) "+" else ""
+                    strengthAmp = 40 + v
+                    RichTapBridge.updateLiveAmplitude(strengthAmp)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+
+        offsetLabel = TextView(this).apply { text = "\nSync Offset: 0 ms (left = later, right = earlier)" }
+        root.addView(offsetLabel)
+        root.addView(SeekBar(this).apply {
+            max = 600
+            progress = 300 // 0 ms default
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) {
+                    syncOffsetMs = (v - 300).toLong()
+                    val sign = if (syncOffsetMs > 0) "+" else ""
                     offsetLabel.text = "\nSync Offset: ${sign}${syncOffsetMs} ms (left = later, right = earlier)"
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
@@ -205,110 +194,78 @@ class MainActivity : Activity() {
             textSize = 12f
             setPadding(0, 24, 0, 0)
             setTextIsSelectable(true)
+            text = "Pick an audio file and its matching .he / .he.json file, then tap Play."
         }
         root.addView(statusText)
         setContentView(ScrollView(this).apply { addView(root) })
-
-        statusText.text = "Device: ${Build.MODEL} (Android ${Build.VERSION.RELEASE}) | Pick a song to analyze with FFT."
-    }
-
-    private fun addSlider(parent: LinearLayout, label: String, max: Int, start: Int, onChange: (Int) -> Unit) {
-        parent.addView(TextView(this).apply { text = "\n$label" })
-        parent.addView(SeekBar(this).apply {
-            this.max = max
-            progress = start
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) { onChange(v) }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 4001 && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
-            selectedUri = uri
-            songTitleText.text = "\n" + queryName(uri)
-            loadAndAnalyze(uri)
-        } else if (requestCode == 4002 && resultCode == RESULT_OK) {
-            val heUri = data?.data ?: return
-            try { contentResolver.takePersistableUriPermission(heUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
-            loadExternalHe(heUri)
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
+
+        if (requestCode == 4001) {
+            loadAudio(uri)
+        } else if (requestCode == 4002) {
+            loadExternalHe(uri)
         }
     }
 
-    private fun loadAndAnalyze(uri: Uri) {
-        stopPlayback()
-        pausedAtMs = 0L
-        playPauseBtn.isEnabled = false
-        seekBar.isEnabled = false
-        statusText.text = "Running 1024-pt FFT & pre-compiling RichTap effects..."
-
-        thread {
-            try {
-                val res = RichTapAnalyzer.analyze(this, uri, mixMode, bassSens, detailSens)
-                val dur = res.durationMs.coerceAtLeast(1000L)
-                val p = CleanStereoPlayer(
-                    context = this,
-                    uri = uri,
-                    durationMs = dur,
-                    onCompleted = {
-                        runOnUiThread {
-                            handler.removeCallbacks(syncTick)
-                            RichTapBridge.stop()
-                            pausedAtMs = 0L
-                            nextChunkIdx = 0
-                            seekBar.progress = 0
-                            playPauseBtn.text = "Play"
-                            timeText.text = "0:00 / ${fmtTime(songDurationMs)}"
-                        }
-                    },
-                    onError = { err ->
-                        runOnUiThread {
-                            handler.removeCallbacks(syncTick)
-                            RichTapBridge.stop()
-                            playPauseBtn.text = "Play"
-                            statusText.text = "Playback error: $err"
-                        }
-                    }
+    private fun loadAudio(uri: Uri) {
+        releasePlayer()
+        val name = queryName(uri)
+        songTitleText.text = "\n1. Song: $name"
+        statusText.text = "Loading audio..."
+        try {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
                 )
-                runOnUiThread {
-                    player = p
-                    chunks = res.chunks
-                    songDurationMs = dur
+                setDataSource(this@MainActivity, uri)
+                prepare()
+                setOnCompletionListener {
+                    handler.removeCallbacks(syncTick)
+                    RichTapBridge.stop()
                     nextChunkIdx = 0
-                    seekBar.max = dur.toInt()
                     seekBar.progress = 0
-                    seekBar.isEnabled = true
-                    playPauseBtn.isEnabled = true
                     playPauseBtn.text = "Play"
-                    timeText.text = "0:00 / ${fmtTime(dur)}"
-                    statusText.text = "Ready! ${res.chunks.size} pre-compiled chunks\n" +
-                        "AAC Kicks: ${res.kickCount} | Sub Booms: ${res.bassCurveCount} | Snares: ${res.snareCount} | Sparkles: ${res.detailCount}"
+                    timeText.text = "0:00 / ${fmtTime(songDurationMs)}"
                 }
-            } catch (t: Throwable) {
-                runOnUiThread { statusText.text = "Analyze error: ${t.message}" }
             }
+            mediaPlayer = mp
+            songDurationMs = mp.duration.toLong().coerceAtLeast(1000L)
+            seekBar.max = songDurationMs.toInt()
+            seekBar.progress = 0
+            seekBar.isEnabled = true
+            playPauseBtn.isEnabled = true
+            playPauseBtn.text = "Play"
+            timeText.text = "0:00 / ${fmtTime(songDurationMs)}"
+            nextChunkIdx = findChunkIndex(syncOffsetMs)
+            statusText.text = "Audio ready (${fmtTime(songDurationMs)}). ${if (chunks.isEmpty()) "Now load a .he file." else "Ready to Play!"}"
+        } catch (t: Throwable) {
+            statusText.text = "Audio load error: ${t.message}"
         }
     }
 
     private fun loadExternalHe(heUri: Uri) {
         val heName = queryName(heUri)
-        val wasPlaying = player?.isPlaying == true
-        if (wasPlaying) togglePlayPause()
-        statusText.text = "Loading & compiling $heName..."
+        val mp = mediaPlayer
+        if (mp != null && mp.isPlaying) togglePlayPause()
+        heTitleText.text = "\n2. Haptics (.he): $heName"
+        statusText.text = "Compiling $heName..."
         thread {
             try {
                 val res = HeFileLoader.load(this, heUri)
                 runOnUiThread {
                     chunks = res.chunks
-                    nextChunkIdx = findChunkIndex(pausedAtMs + syncOffsetMs)
-                    statusText.text = "Loaded .he: $heName\n" +
-                        "${res.chunks.size} chunks | ${res.totalEvents} events " +
-                        "(Continuous: ${res.continuousCount}, Transient: ${res.transientCount})"
+                    val curPos = mediaPlayer?.currentPosition?.toLong() ?: 0L
+                    nextChunkIdx = findChunkIndex(curPos + syncOffsetMs)
+                    statusText.text = "Loaded $heName\n${res.chunks.size} chunks | ${res.totalEvents} events (Continuous: ${res.continuousCount}, Transient: ${res.transientCount})"
                 }
             } catch (t: Throwable) {
                 runOnUiThread { statusText.text = ".he load error: ${t.message}" }
@@ -317,33 +274,28 @@ class MainActivity : Activity() {
     }
 
     private fun togglePlayPause() {
-        val p = player ?: return
-        if (p.isPlaying) {
-            pausedAtMs = p.currentPositionMs
-            p.stop()
+        val mp = mediaPlayer ?: return
+        if (mp.isPlaying) {
+            mp.pause()
             handler.removeCallbacks(syncTick)
             RichTapBridge.stop()
             playPauseBtn.text = "Play"
         } else {
-            startFrom(pausedAtMs)
+            RichTapBridge.stop()
+            nextChunkIdx = findChunkIndex(mp.currentPosition.toLong() + syncOffsetMs)
+            mp.start()
+            playPauseBtn.text = "Pause"
+            handler.removeCallbacks(syncTick)
+            handler.post(syncTick)
         }
     }
 
-    private fun startFrom(ms: Long) {
-        val p = player ?: return
-        RichTapBridge.stop()
-        nextChunkIdx = findChunkIndex(ms + syncOffsetMs)
-        p.start(ms)
-        playPauseBtn.text = "Pause"
-        handler.removeCallbacks(syncTick)
-        handler.post(syncTick)
-    }
-
-    private fun stopPlayback() {
+    private fun releasePlayer() {
         handler.removeCallbacks(syncTick)
         RichTapBridge.stop()
-        player?.stop()
-        player = null
+        try { mediaPlayer?.stop() } catch (_: Throwable) {}
+        try { mediaPlayer?.release() } catch (_: Throwable) {}
+        mediaPlayer = null
     }
 
     private fun findChunkIndex(timeMs: Long): Int {
@@ -361,7 +313,7 @@ class MainActivity : Activity() {
             val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (c.moveToFirst() && idx >= 0) return c.getString(idx)
         }
-        return uri.lastPathSegment ?: "Selected Song"
+        return uri.lastPathSegment ?: "Selected File"
     }
 
     private fun fmtTime(ms: Long): String {
@@ -370,7 +322,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        stopPlayback()
+        releasePlayer()
         super.onDestroy()
     }
 }
