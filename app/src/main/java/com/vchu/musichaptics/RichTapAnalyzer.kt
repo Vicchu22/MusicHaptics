@@ -259,7 +259,7 @@ object RichTapAnalyzer {
                 idx++
             }
             val lastEv = group.last()
-            val chunkEnd = lastEv.timeMs + if (lastEv.isContinuous) lastEv.durationMs else 50L
+            val chunkEnd = lastEv.timeMs + if (lastEv.isContinuous) lastEv.durationMs.toLong() else 50L
             chunks.add(HeChunk(chunkStart, chunkEnd, buildHeJson(chunkStart, group), group.size))
         }
 
