@@ -21,7 +21,7 @@ class MainActivity : Activity() {
     private var songDurationMs = 0L
     private var isSeeking = false
 
-    private var strengthAmp = 240
+    private var strengthAmp = 255
     private var syncOffsetMs = 0L
 
     private lateinit var songTitleText: TextView
@@ -71,14 +71,14 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "RichTap .he Player (v19)"
+            text = "RichTap .he Player (v20)"
             textSize = 22f
             setPadding(0, 0, 0, 8)
         })
 
         val rtOk = RichTapBridge.isSupported()
         root.addView(TextView(this).apply {
-            text = "MIUI RichTap Engine: ${if (rtOk) "READY" else "NOT FOUND"} (${Build.MODEL})"
+            text = "MIUI RichTap: ${if (rtOk) "READY" else "NO"} | ${RichTapBridge.engineInfo()}"
             textSize = 13f
             setPadding(0, 0, 0, 14)
         })
@@ -163,7 +163,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply { text = "\nLive Strength (40 - 255)" })
         root.addView(SeekBar(this).apply {
             max = 215
-            progress = 200
+            progress = 215
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) {
                     strengthAmp = 40 + v

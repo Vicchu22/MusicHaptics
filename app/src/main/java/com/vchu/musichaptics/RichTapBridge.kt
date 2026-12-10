@@ -66,6 +66,22 @@ object RichTapBridge {
         try { hapticPlayerClass?.getMethod("updateAmplitude", Int::class.javaPrimitiveType) } catch (_: Throwable) { null }
     }
 
+    fun engineInfo(): String {
+        val rtve = try {
+            val c = Class.forName("android.os.RichTapVibrationEffect")
+            val code = c.getMethod("checkIfRichTapSupport").invoke(null)
+            "RichTapVE=$code"
+        } catch (_: Throwable) {
+            "RichTapVE=none"
+        }
+        val mode = when {
+            start3 != null -> "start3(1,0,amp)"
+            start4 != null -> "start4(1,0,amp,0)"
+            else -> "fallback"
+        }
+        return "$rtve | $mode"
+    }
+
     fun isSupported(): Boolean {
         val hp = hapticPlayerClass ?: return false
         if (dynamicEffectClass == null) return false
@@ -92,9 +108,11 @@ object RichTapBridge {
             val player = ctor.newInstance(effect)
             activePlayer = player
             val amp = amplitudeScale.coerceIn(1, 255)
+            // Match RichTapAudioPlayer: when freq == 0, call 3-arg start(loop, interval, amplitude)
+            // so per-event Frequencies (30/45/50/100) are preserved instead of overridden by freq=0
             when {
-                start4 != null -> start4!!.invoke(player, 1, 0, amp, 0)
                 start3 != null -> start3!!.invoke(player, 1, 0, amp)
+                start4 != null -> start4!!.invoke(player, 1, 0, amp, 0)
                 start1 != null -> start1!!.invoke(player, 1)
                 start0 != null -> start0!!.invoke(player)
                 else -> return "No HapticPlayer.start method"
