@@ -71,7 +71,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "RichTap .he Player (v22 Official SDK)"
+            text = "RichTap .he Player (v23 SDK v2.0.4)"
             textSize = 21f
             setPadding(0, 0, 0, 8)
         })
