@@ -11,8 +11,8 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 34
-        versionCode = 16
-        versionName = "12.0-aac-curves"
+        versionCode = 17
+        versionName = "13.0-he-loader"
     }
 
     signingConfigs.getByName("debug") {

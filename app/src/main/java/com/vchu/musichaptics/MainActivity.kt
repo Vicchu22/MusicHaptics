@@ -75,7 +75,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "RichTap Music Player (v16 AAC Curves)"
+            text = "RichTap Music Player (v17 + .he Loader)"
             textSize = 21f
             setPadding(0, 0, 0, 8)
         })
@@ -110,6 +110,17 @@ class MainActivity : Activity() {
                     type = "audio/*"
                 }
                 startActivityForResult(intent, 4001)
+            }
+        })
+
+        root.addView(Button(this).apply {
+            text = "Load Pre-Baked .he File (Python / Termux)"
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(intent, 4002)
             }
         })
 
@@ -222,6 +233,10 @@ class MainActivity : Activity() {
             selectedUri = uri
             songTitleText.text = "\n" + queryName(uri)
             loadAndAnalyze(uri)
+        } else if (requestCode == 4002 && resultCode == RESULT_OK) {
+            val heUri = data?.data ?: return
+            try { contentResolver.takePersistableUriPermission(heUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
+            loadExternalHe(heUri)
         }
     }
 
@@ -276,6 +291,27 @@ class MainActivity : Activity() {
                 }
             } catch (t: Throwable) {
                 runOnUiThread { statusText.text = "Analyze error: ${t.message}" }
+            }
+        }
+    }
+
+    private fun loadExternalHe(heUri: Uri) {
+        val heName = queryName(heUri)
+        val wasPlaying = player?.isPlaying == true
+        if (wasPlaying) togglePlayPause()
+        statusText.text = "Loading & compiling $heName..."
+        thread {
+            try {
+                val res = HeFileLoader.load(this, heUri)
+                runOnUiThread {
+                    chunks = res.chunks
+                    nextChunkIdx = findChunkIndex(pausedAtMs + syncOffsetMs)
+                    statusText.text = "Loaded .he: $heName\n" +
+                        "${res.chunks.size} chunks | ${res.totalEvents} events " +
+                        "(Continuous: ${res.continuousCount}, Transient: ${res.transientCount})"
+                }
+            } catch (t: Throwable) {
+                runOnUiThread { statusText.text = ".he load error: ${t.message}" }
             }
         }
     }
