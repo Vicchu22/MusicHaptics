@@ -11,8 +11,8 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 34
-        versionCode = 14
-        versionName = "10.1-richtap-player"
+        versionCode = 15
+        versionName = "11.0-richtap-fft"
     }
 
     signingConfigs.getByName("debug") {

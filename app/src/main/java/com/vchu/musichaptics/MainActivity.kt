@@ -25,11 +25,13 @@ class MainActivity : Activity() {
     private var bassSens = 55
     private var detailSens = 45
     private var strengthAmp = 230
-    private var syncOffsetMs = 0L
+    // Default +35ms lead compensates for AudioTrack + RichTap binder startup latency
+    private var syncOffsetMs = 35L
 
     private lateinit var songTitleText: TextView
     private lateinit var statusText: TextView
     private lateinit var timeText: TextView
+    private lateinit var offsetLabel: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var playPauseBtn: Button
 
@@ -46,18 +48,20 @@ class MainActivity : Activity() {
                 }
 
                 val targetPos = pos + syncOffsetMs
-                while (nextChunkIdx < chunks.size && chunks[nextChunkIdx].startTimeMs < targetPos - 120L) {
+                while (nextChunkIdx < chunks.size && chunks[nextChunkIdx].startTimeMs < targetPos - 90L) {
                     nextChunkIdx++
                 }
                 if (nextChunkIdx < chunks.size && chunks[nextChunkIdx].startTimeMs <= targetPos) {
                     val ch = chunks[nextChunkIdx]
                     nextChunkIdx++
-                    val err = RichTapBridge.playHeJson(ch.json, strengthAmp)
-                    if (err != null) {
-                        statusText.text = "RichTap error: $err"
+                    val err = if (ch.compiled != null) {
+                        RichTapBridge.playCompiled(ch.compiled, strengthAmp)
+                    } else {
+                        RichTapBridge.playHeJson(ch.json, strengthAmp)
                     }
+                    if (err != null) statusText.text = "RichTap error: $err"
                 }
-                handler.postDelayed(this, 10L)
+                handler.postDelayed(this, 8L)
             }
         }
     }
@@ -71,23 +75,23 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "RichTap Music Player (v13)"
-            textSize = 22f
+            text = "RichTap Music Player (v15 FFT)"
+            textSize = 21f
             setPadding(0, 0, 0, 8)
         })
 
         val rtOk = RichTapBridge.isSupported()
         root.addView(TextView(this).apply {
-            text = "MIUI RichTap Engine: ${if (rtOk) "AVAILABLE" else "NOT FOUND"}"
-            textSize = 14f
-            setPadding(0, 0, 0, 14)
+            text = "MIUI RichTap Engine: ${if (rtOk) "READY" else "NOT FOUND"}"
+            textSize = 13f
+            setPadding(0, 0, 0, 12)
         })
 
         root.addView(Button(this).apply {
             text = "Test RichTap Engine (Kick + Snare + Bass Sweep)"
             setOnClickListener {
                 val err = RichTapBridge.playHeJson(RichTapBridge.demoHeJson(), strengthAmp)
-                statusText.text = err?.let { "Demo error: $it" } ?: "Played RichTap HE demo! Did you feel punch + smooth sweep?"
+                statusText.text = err?.let { "Demo error: $it" } ?: "RichTap demo OK!"
             }
         })
 
@@ -150,12 +154,12 @@ class MainActivity : Activity() {
         row.addView(reanalyzeBtn)
         root.addView(row)
 
-        root.addView(TextView(this).apply { text = "\nRichTap Style (tap Re-Analyze after changing):"; textSize = 14f })
+        root.addView(TextView(this).apply { text = "\nRichTap Musical Mode (tap Re-Analyze after):"; textSize = 14f })
         val rg = RadioGroup(this)
         listOf(
-            "Mixed (Punchy Beats + Smooth Bass Curves)",
-            "Punchy Beats Only (Sparse)",
-            "Bass & Groove Focus"
+            "Full Musical Mix (Kicks + Snares + Bass Curves)",
+            "Crisp Percussion Only (No Continuous Buzz)",
+            "Deep Bass & Drops Focus"
         ).forEachIndexed { idx, label ->
             rg.addView(RadioButton(this).apply { id = 900 + idx; text = label })
         }
@@ -163,10 +167,28 @@ class MainActivity : Activity() {
         rg.setOnCheckedChangeListener { _, checkedId -> mixMode = checkedId - 900 }
         root.addView(rg)
 
-        addSlider(root, "Strength (40 - 255)", 215, 190) { strengthAmp = 40 + it }
-        addSlider(root, "Bass Sensitivity (Re-Analyze after)", 100, bassSens) { bassSens = it }
-        addSlider(root, "Detail / Snare Sensitivity (Re-Analyze after)", 100, detailSens) { detailSens = it }
-        addSlider(root, "Sync Offset (-200 ms to +200 ms)", 400, 200) { syncOffsetMs = (it - 200).toLong() }
+        addSlider(root, "Live Strength (40 - 255)", 215, 190) {
+            strengthAmp = 40 + it
+            RichTapBridge.updateLiveAmplitude(strengthAmp)
+        }
+        addSlider(root, "Bass / Kick Sensitivity (Re-Analyze after)", 100, bassSens) { bassSens = it }
+        addSlider(root, "Snare / Hi-Hat Detail (Re-Analyze after)", 100, detailSens) { detailSens = it }
+
+        offsetLabel = TextView(this).apply { text = "\nSync Offset: +35 ms (left = later, right = earlier)" }
+        root.addView(offsetLabel)
+        root.addView(SeekBar(this).apply {
+            max = 400
+            progress = 235 // +35ms default
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) {
+                    syncOffsetMs = (v - 200).toLong()
+                    val sign = if (syncOffsetMs >= 0) "+" else ""
+                    offsetLabel.text = "\nSync Offset: ${sign}${syncOffsetMs} ms (left = later, right = earlier)"
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
 
         statusText = TextView(this).apply {
             textSize = 12f
@@ -176,7 +198,7 @@ class MainActivity : Activity() {
         root.addView(statusText)
         setContentView(ScrollView(this).apply { addView(root) })
 
-        statusText.text = "Device: ${Build.MODEL} (Android ${Build.VERSION.RELEASE})\nTap 'Test RichTap Engine' above first!"
+        statusText.text = "Device: ${Build.MODEL} (Android ${Build.VERSION.RELEASE}) | Pick a song to analyze with FFT."
     }
 
     private fun addSlider(parent: LinearLayout, label: String, max: Int, start: Int, onChange: (Int) -> Unit) {
@@ -208,7 +230,7 @@ class MainActivity : Activity() {
         pausedAtMs = 0L
         playPauseBtn.isEnabled = false
         seekBar.isEnabled = false
-        statusText.text = "Analyzing song into RichTap HE curves..."
+        statusText.text = "Running 1024-pt FFT & pre-compiling RichTap effects..."
 
         thread {
             try {
@@ -249,7 +271,8 @@ class MainActivity : Activity() {
                     playPauseBtn.isEnabled = true
                     playPauseBtn.text = "Play"
                     timeText.text = "0:00 / ${fmtTime(dur)}"
-                    statusText.text = "Ready! ${res.chunks.size} RichTap chunks | ${res.transientCount} punchy hits + ${res.continuousCount} smooth bass curves"
+                    statusText.text = "Ready! ${res.chunks.size} pre-compiled chunks\n" +
+                        "Kicks: ${res.kickCount} | Snares: ${res.snareCount} | Bass Curves: ${res.bassCurveCount} | Hi-Hats: ${res.detailCount}"
                 }
             } catch (t: Throwable) {
                 runOnUiThread { statusText.text = "Analyze error: ${t.message}" }
