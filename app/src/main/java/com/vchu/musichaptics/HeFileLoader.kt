@@ -29,72 +29,64 @@ object HeFileLoader {
         var contCount = 0
         var transCount = 0
 
+        fun addPatternGroup(baseAbs: Long, pat: JSONArray) {
+            var start = 0
+            while (start < pat.length()) {
+                val end = minOf(start + 16, pat.length())
+                val firstRel = pat.getJSONObject(start).getJSONObject("Event").optLong("RelativeTime", 0L)
+                val chunkAbs = baseAbs + firstRel
+                var maxRelEnd = 0L
+                val subArr = JSONArray()
+
+                for (k in start until end) {
+                    val origEv = pat.getJSONObject(k).getJSONObject("Event")
+                    val evType = origEv.optString("Type", "transient")
+                    if (evType == "continuous") contCount++ else transCount++
+                    totalEvents++
+
+                    val copyEv = JSONObject(origEv.toString())
+                    val rel = (copyEv.optLong("RelativeTime", 0L) - firstRel).coerceAtLeast(0L)
+                    copyEv.put("RelativeTime", rel)
+                    val dur = copyEv.optLong("Duration", 40L).coerceAtLeast(40L)
+                    if (rel + dur > maxRelEnd) maxRelEnd = rel + dur
+                    subArr.put(JSONObject().put("Event", copyEv))
+                }
+
+                val he1Json = JSONObject()
+                    .put(
+                        "Metadata",
+                        JSONObject()
+                            .put("Version", 1)
+                            .put("Created", "2026-01-01")
+                            .put("Description", "HE")
+                    )
+                    .put("Pattern", subArr)
+                    .toString()
+
+                chunks.add(
+                    HeChunk(
+                        startTimeMs = chunkAbs,
+                        endTimeMs = chunkAbs + maxRelEnd,
+                        json = he1Json,
+                        compiled = RichTapBridge.compileEffect(he1Json),
+                        eventCount = subArr.length()
+                    )
+                )
+                start = end
+            }
+        }
+
         if (root.has("PatternList")) {
             val plist = root.getJSONArray("PatternList")
             for (i in 0 until plist.length()) {
                 val entry = plist.getJSONObject(i)
                 val absTime = entry.optLong("AbsoluteTime", 0L)
                 val pat = entry.optJSONArray("Pattern") ?: continue
-                if (pat.length() == 0) continue
-
-                // Split defensively if any chunk exceeds Xiaomi's 16-event hardware limit
-                var start = 0
-                while (start < pat.length()) {
-                    val end = minOf(start + 16, pat.length())
-                    val firstRel = pat.getJSONObject(start).getJSONObject("Event").optLong("RelativeTime", 0L)
-                    val chunkAbs = absTime + firstRel
-                    val subArr = JSONArray()
-
-                    for (k in start until end) {
-                        val origItem = pat.getJSONObject(k)
-                        val origEv = origItem.getJSONObject("Event")
-                        val evType = origEv.optString("Type", "transient")
-                        if (evType == "continuous") contCount++ else transCount++
-                        totalEvents++
-
-                        val copyEv = JSONObject(origEv.toString())
-                        val rel = copyEv.optLong("RelativeTime", 0L) - firstRel
-                        copyEv.put("RelativeTime", rel.coerceAtLeast(0L))
-                        subArr.put(JSONObject().put("Event", copyEv))
-                    }
-
-                    val he1Json = JSONObject()
-                        .put(
-                            "Metadata",
-                            JSONObject()
-                                .put("Version", 1)
-                                .put("Created", "2026-01-01")
-                                .put("Description", "HE")
-                        )
-                        .put("Pattern", subArr)
-                        .toString()
-
-                    chunks.add(HeChunk(chunkAbs, he1Json, RichTapBridge.compileEffect(he1Json)))
-                    start = end
-                }
+                if (pat.length() > 0) addPatternGroup(absTime, pat)
             }
         } else if (root.has("Pattern")) {
             val pat = root.getJSONArray("Pattern")
-            var start = 0
-            while (start < pat.length()) {
-                val end = minOf(start + 16, pat.length())
-                val firstRel = pat.getJSONObject(start).getJSONObject("Event").optLong("RelativeTime", 0L)
-                val subArr = JSONArray()
-                for (k in start until end) {
-                    val origEv = pat.getJSONObject(k).getJSONObject("Event")
-                    if (origEv.optString("Type") == "continuous") contCount++ else transCount++
-                    totalEvents++
-                    val copyEv = JSONObject(origEv.toString())
-                    copyEv.put("RelativeTime", (copyEv.optLong("RelativeTime", 0L) - firstRel).coerceAtLeast(0L))
-                    subArr.put(JSONObject().put("Event", copyEv))
-                }
-                val he1Json = JSONObject()
-                    .put("Metadata", JSONObject().put("Version", 1).put("Created", "2026-01-01").put("Description", "HE"))
-                    .put("Pattern", subArr)
-                    .toString()
-                chunks.add(HeChunk(firstRel, he1Json, RichTapBridge.compileEffect(he1Json)))
-                start = end
-            }
+            if (pat.length() > 0) addPatternGroup(0L, pat)
         } else {
             throw IllegalArgumentException("Not a valid RichTap .he JSON file (missing PatternList/Pattern)")
         }
