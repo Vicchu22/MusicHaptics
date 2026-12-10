@@ -71,7 +71,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "RichTap .he Player (v20)"
+            text = "RichTap .he Player (v21 HE 2.0)"
             textSize = 22f
             setPadding(0, 0, 0, 8)
         })
@@ -265,7 +265,7 @@ class MainActivity : Activity() {
                     chunks = res.chunks
                     val curPos = mediaPlayer?.currentPosition?.toLong() ?: 0L
                     nextChunkIdx = findChunkIndex(curPos + syncOffsetMs)
-                    statusText.text = "Loaded $heName\n${res.chunks.size} chunks | ${res.totalEvents} events (Continuous: ${res.continuousCount}, Transient: ${res.transientCount})"
+                    statusText.text = "Loaded $heName [HE2: ${res.he2CompiledCount}, HE1: ${res.he1FallbackCount}]\n${res.chunks.size} chunks | ${res.totalEvents} events (Continuous: ${res.continuousCount}, Transient: ${res.transientCount})"
                 }
             } catch (t: Throwable) {
                 runOnUiThread { statusText.text = ".he load error: ${t.message}" }
