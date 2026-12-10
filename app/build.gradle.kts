@@ -11,8 +11,8 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 34
-        versionCode = 21
-        versionName = "14.2-native-he2"
+        versionCode = 22
+        versionName = "15.0-official-richtap-sdk"
     }
 
     signingConfigs.getByName("debug") {
@@ -30,4 +30,8 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+}
+
+dependencies {
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
 }
