@@ -10,9 +10,9 @@ android {
     defaultConfig {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
-        targetSdk = 34
-        versionCode = 23
-        versionName = "15.1-sdk-2.0.4-exact"
+        targetSdk = 32
+        versionCode = 24
+        versionName = "15.2-target32-noinit"
     }
 
     signingConfigs.getByName("debug") {

@@ -63,7 +63,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        RichTapUtils.getInstance().init(applicationContext)
+        // (demo app never calls RichTapUtils.init - removed to match it exactly)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -82,7 +82,7 @@ class MainActivity : Activity() {
             false
         }
         root.addView(TextView(this).apply {
-            text = "Official RichTap SDK: ${if (rtSupported) "SUPPORTED" else "FALLBACK"} (${Build.MODEL})"
+            text = "Engine check (info only): ${if (rtSupported) "SUPPORTED" else "not reported"} | ${Build.MODEL} | built like the demo (targetSdk 32)"
             textSize = 13f
             setPadding(0, 0, 0, 14)
         })
