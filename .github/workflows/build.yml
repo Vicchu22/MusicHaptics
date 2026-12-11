@@ -9,12 +9,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 17 }
-      - name: Fetch official MIT-licensed RichTap SDK AAR
+      - name: Fetch official MIT-licensed RichTap SDK AAR and sample assets
         run: |
           git clone --depth 1 https://github.com/richtap-haptics/RichTapAudioPlayer.git /tmp/rtap
-          mkdir -p app/libs
+          mkdir -p app/libs app/src/main/assets
           find /tmp/rtap/app -type f \( -name "*.aar" -o -name "*.jar" \) -exec cp {} app/libs/ \;
-          ls -la app/libs/
+          cp -r /tmp/rtap/app/src/main/assets/* app/src/main/assets/
+          ls -la app/libs/ app/src/main/assets/
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
       - run: gradle assembleDebug

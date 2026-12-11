@@ -11,7 +11,7 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 34
-        versionCode = 24
+        versionCode = 25
         versionName = "1.0.5-richtap-mod"
     }
 

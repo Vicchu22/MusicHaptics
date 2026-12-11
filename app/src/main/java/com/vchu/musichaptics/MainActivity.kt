@@ -81,7 +81,7 @@ class MainActivity : Activity() {
         val rtSupported = try { RichTapUtils.getInstance().isSupportedRichTap() } catch (_: Throwable) { false }
 
         root.addView(TextView(this).apply {
-            text = "RichTapAudioPlayer Mod (v24)"
+            text = "RichTapAudioPlayer Mod (v25)"
             textSize = 20f
             setPadding(0, 0, 0, 6)
         })
