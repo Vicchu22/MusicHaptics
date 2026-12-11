@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "com.vchu.musichaptics"
-        minSdk = 31
-        targetSdk = 34
-        versionCode = 25
-        versionName = "1.0.5-richtap-mod"
+        minSdk = 26
+        targetSdk = 32
+        versionCode = 26
+        versionName = "1.0.5-exact-2.0.4"
     }
 
     signingConfigs.getByName("debug") {
@@ -33,5 +33,5 @@ android {
 }
 
 dependencies {
-    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+    implementation(files("libs/richtap-2.0.4.jar"))
 }

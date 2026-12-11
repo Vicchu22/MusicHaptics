@@ -4,8 +4,12 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
-        android:label="Music Haptics Player"
+        android:label="RichTap Player Mod"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
+
+        <uses-library
+            android:name="richtap-api"
+            android:required="false" />
 
         <activity
             android:name=".MainActivity"

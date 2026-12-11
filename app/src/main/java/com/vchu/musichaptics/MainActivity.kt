@@ -68,7 +68,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        RichTapUtils.getInstance().init(applicationContext)
+        
 
         downloadAssets()
 
@@ -81,7 +81,7 @@ class MainActivity : Activity() {
         val rtSupported = try { RichTapUtils.getInstance().isSupportedRichTap() } catch (_: Throwable) { false }
 
         root.addView(TextView(this).apply {
-            text = "RichTapAudioPlayer Mod (v25)"
+            text = "RichTapAudioPlayer Mod (v26 - SDK 2.0.4)"
             textSize = 20f
             setPadding(0, 0, 0, 6)
         })
