@@ -11,8 +11,8 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 32
-        versionCode = 25
-        versionName = "15.3-reflect-sdk"
+        versionCode = 26
+        versionName = "15.4-uses-library"
     }
 
     signingConfigs.getByName("debug") {
