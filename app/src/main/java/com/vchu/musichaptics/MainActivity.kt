@@ -1,6 +1,7 @@
 package com.vchu.musichaptics
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -15,25 +16,29 @@ import com.apprichtap.haptic.RichTapPlayer
 import com.apprichtap.haptic.RichTapUtils
 import com.apprichtap.haptic.sync.SyncCallback
 import java.io.File
+import java.io.IOException
 
 class MainActivity : Activity() {
 
     private var mediaPlayer: MediaPlayer? = null
     private var hapticPlayer: RichTapPlayer? = null
+
+    private var activeAudioFile: File? = null
     private var activeHeFile: File? = null
+    private var curBuiltInIndex = 0
     private var songDurationMs = 0
     private var isSeeking = false
-
-    private var strengthAmp = 255
     private var syncOffsetMs = 0
+    private var playSpeed = 1.0f
 
-    private lateinit var songTitleText: TextView
-    private lateinit var heTitleText: TextView
-    private lateinit var statusText: TextView
+    private lateinit var sourceFileText: TextView
+    private lateinit var heFileText: TextView
     private lateinit var timeText: TextView
+    private lateinit var speedLabel: TextView
     private lateinit var offsetLabel: TextView
+    private lateinit var statusText: TextView
     private lateinit var seekBar: SeekBar
-    private lateinit var playPauseBtn: Button
+    private lateinit var btnStart: Button
 
     private val handler = Handler(Looper.getMainLooper())
     private val uiTick = object : Runnable {
@@ -65,67 +70,42 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         RichTapUtils.getInstance().init(applicationContext)
 
+        downloadAssets()
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 72, 48, 64)
+            setPadding(44, 64, 44, 56)
         }
 
+        val rtVersion = try { RichTapUtils.VERSION_NAME } catch (_: Throwable) { "?" }
+        val rtSupported = try { RichTapUtils.getInstance().isSupportedRichTap() } catch (_: Throwable) { false }
+
         root.addView(TextView(this).apply {
-            text = "RichTap .he Player (v22 Official SDK)"
-            textSize = 21f
-            setPadding(0, 0, 0, 8)
+            text = "RichTapAudioPlayer Mod (v24)"
+            textSize = 20f
+            setPadding(0, 0, 0, 6)
         })
-
-        val rtSupported = try {
-            RichTapUtils.getInstance().isSupportedRichTap()
-        } catch (_: Throwable) {
-            false
-        }
         root.addView(TextView(this).apply {
-            text = "Official RichTap SDK: ${if (rtSupported) "SUPPORTED" else "FALLBACK"} (${Build.MODEL})"
-            textSize = 13f
+            text = "RichTap SDK: $rtVersion | Supported: $rtSupported (${Build.MODEL})"
+            textSize = 12f
             setPadding(0, 0, 0, 14)
         })
 
-        songTitleText = TextView(this).apply {
-            text = "\n1. Song: None selected"
+        sourceFileText = TextView(this).apply {
+            text = "Audio: music1.mp3 (Built-in)"
             textSize = 14f
-            setPadding(0, 8, 0, 6)
         }
-        root.addView(songTitleText)
+        root.addView(sourceFileText)
 
-        root.addView(Button(this).apply {
-            text = "Pick Audio File (MP3 / FLAC / M4A)"
-            setOnClickListener {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "audio/*"
-                }
-                startActivityForResult(intent, 4001)
-            }
-        })
-
-        heTitleText = TextView(this).apply {
-            text = "\n2. Haptics (.he): None loaded"
+        heFileText = TextView(this).apply {
+            text = "Haptics: music1.he (Built-in)"
             textSize = 14f
-            setPadding(0, 10, 0, 6)
+            setPadding(0, 4, 0, 12)
         }
-        root.addView(heTitleText)
-
-        root.addView(Button(this).apply {
-            text = "Load .he / .he.json File"
-            setOnClickListener {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                }
-                startActivityForResult(intent, 4002)
-            }
-        })
+        root.addView(heFileText)
 
         seekBar = SeekBar(this).apply {
-            isEnabled = false
-            setPadding(0, 28, 0, 8)
+            setPadding(0, 12, 0, 6)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     if (fromUser) timeText.text = "${fmtTime(p)} / ${fmtTime(songDurationMs)}"
@@ -148,36 +128,79 @@ class MainActivity : Activity() {
         }
         root.addView(timeText)
 
-        playPauseBtn = Button(this).apply {
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnStart = Button(this).apply {
             text = "Play"
-            isEnabled = false
             setOnClickListener { togglePlayPause() }
         }
-        root.addView(playPauseBtn)
+        val btnStop = Button(this).apply {
+            text = "Stop"
+            setOnClickListener { stopAndReset() }
+        }
+        val btnNext = Button(this).apply {
+            text = "Built-in 1/2"
+            setOnClickListener {
+                curBuiltInIndex = if (curBuiltInIndex == 0) 1 else 0
+                loadBuiltIn(curBuiltInIndex)
+            }
+        }
+        btnRow.addView(btnStart)
+        btnRow.addView(btnStop)
+        btnRow.addView(btnNext)
+        root.addView(btnRow)
 
-        root.addView(TextView(this).apply { text = "\nStrength (40 - 255, applies on Play/Reload)" })
+        val pickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 14, 0, 8)
+        }
+        pickRow.addView(Button(this).apply {
+            text = "Pick Audio"
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "audio/*"
+                }
+                startActivityForResult(intent, 4001)
+            }
+        })
+        pickRow.addView(Button(this).apply {
+            text = "Pick .he / .he.json"
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(intent, 4002)
+            }
+        })
+        root.addView(pickRow)
+
+        speedLabel = TextView(this).apply { text = "\nSpeed: 1.0x" }
+        root.addView(speedLabel)
         root.addView(SeekBar(this).apply {
-            max = 215
-            progress = 215 // 255 full native strength
+            max = 15 // 0.5x to 2.0x in 0.1x steps
+            progress = 5
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) {
-                    strengthAmp = 40 + v
+                    playSpeed = (5 + v) / 10f
+                    speedLabel.text = "\nSpeed: ${playSpeed}x"
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {
+                    applySpeed(playSpeed)
+                }
             })
         })
 
-        offsetLabel = TextView(this).apply { text = "\nSync Offset: 0 ms (left = later, right = earlier)" }
+        offsetLabel = TextView(this).apply { text = "\nOffset (ms): 0" }
         root.addView(offsetLabel)
         root.addView(SeekBar(this).apply {
-            max = 600
-            progress = 300
+            max = 2000
+            progress = 1000
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) {
-                    syncOffsetMs = v - 300
-                    val sign = if (syncOffsetMs > 0) "+" else ""
-                    offsetLabel.text = "\nSync Offset: ${sign}${syncOffsetMs} ms (left = later, right = earlier)"
+                    syncOffsetMs = v - 1000
+                    offsetLabel.text = "\nOffset (ms): $syncOffsetMs"
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
@@ -186,12 +209,40 @@ class MainActivity : Activity() {
 
         statusText = TextView(this).apply {
             textSize = 12f
-            setPadding(0, 24, 0, 0)
+            setPadding(0, 18, 0, 0)
             setTextIsSelectable(true)
-            text = "Uses AAC's official RichTapPlayer SDK directly—identical engine to RichTapAudioPlayer."
+            text = "Ready."
         }
         root.addView(statusText)
         setContentView(ScrollView(this).apply { addView(root) })
+
+        loadBuiltIn(0)
+    }
+
+    private fun downloadAssets() {
+        listOf("music1.mp3", "music1.he", "music2.mp3", "music2.he").forEach { name ->
+            val f = getFileStreamPath(name)
+            if (!f.exists()) {
+                try {
+                    assets.open(name).use { input ->
+                        openFileOutput(name, Context.MODE_PRIVATE).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                } catch (e: IOException) {
+                    e.printStackTrace()
+                }
+            }
+        }
+    }
+
+    private fun loadBuiltIn(idx: Int) {
+        val n = if (idx == 0) 1 else 2
+        activeAudioFile = getFileStreamPath("music$n.mp3")
+        activeHeFile = getFileStreamPath("music$n.he")
+        sourceFileText.text = "Audio: music$n.mp3 (Built-in)"
+        heFileText.text = "Haptics: music$n.he (Built-in)"
+        prepareForPlayback()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -200,17 +251,42 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK) return
         try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
 
+        val name = queryName(uri)
         if (requestCode == 4001) {
-            loadAudio(uri)
+            try {
+                val out = File(cacheDir, "picked_audio")
+                contentResolver.openInputStream(uri)?.use { it.copyTo(out.outputStream()) }
+                    ?: throw IllegalStateException("Cannot open audio")
+                activeAudioFile = out
+                sourceFileText.text = "Audio: $name"
+                prepareForPlayback()
+            } catch (t: Throwable) {
+                statusText.text = "Audio error: ${t.message}"
+            }
         } else if (requestCode == 4002) {
-            loadHeFile(uri)
+            try {
+                val out = File(cacheDir, "picked.he")
+                contentResolver.openInputStream(uri)?.use { it.copyTo(out.outputStream()) }
+                    ?: throw IllegalStateException("Cannot open .he")
+                activeHeFile = out
+                heFileText.text = "Haptics: $name"
+                prepareForPlayback()
+            } catch (t: Throwable) {
+                statusText.text = ".he error: ${t.message}"
+            }
         }
     }
 
-    private fun loadAudio(uri: Uri) {
-        releasePlayers()
-        val name = queryName(uri)
-        songTitleText.text = "\n1. Song: $name"
+    private fun prepareForPlayback() {
+        handler.removeCallbacks(uiTick)
+        try { hapticPlayer?.stop() } catch (_: Throwable) {}
+        try { mediaPlayer?.stop() } catch (_: Throwable) {}
+        try { mediaPlayer?.release() } catch (_: Throwable) {}
+        mediaPlayer = null
+
+        val audioFile = activeAudioFile ?: return
+        val heFile = activeHeFile ?: return
+
         try {
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
@@ -219,70 +295,27 @@ class MainActivity : Activity() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
-                setDataSource(this@MainActivity, uri)
+                setDataSource(audioFile.absolutePath)
                 prepare()
-                setOnCompletionListener {
-                    handler.removeCallbacks(uiTick)
-                    try { hapticPlayer?.stop() } catch (_: Throwable) {}
-                    seekBar.progress = 0
-                    playPauseBtn.text = "Play"
-                    timeText.text = "0:00 / ${fmtTime(songDurationMs)}"
-                }
+                setOnCompletionListener { stopAndReset() }
             }
             mediaPlayer = mp
             songDurationMs = mp.duration.coerceAtLeast(1000)
             seekBar.max = songDurationMs
             seekBar.progress = 0
-            seekBar.isEnabled = true
-            playPauseBtn.isEnabled = true
-            playPauseBtn.text = "Play"
+            btnStart.text = "Play"
             timeText.text = "0:00 / ${fmtTime(songDurationMs)}"
-            if (activeHeFile != null) {
-                prepareHapticPlayer()
+
+            if (hapticPlayer == null) {
+                hapticPlayer = RichTapPlayer.create(this)
             } else {
-                statusText.text = "Audio ready (${fmtTime(songDurationMs)}). Now load a .he / .he.json file."
+                hapticPlayer?.reset()
             }
+            hapticPlayer?.setDataSource(heFile, 255, 0, syncCallback)
+            hapticPlayer?.prepare()
+            statusText.text = "Prepared: ${audioFile.name} + ${heFile.name} (${heFile.length() / 1024} KB)"
         } catch (t: Throwable) {
-            statusText.text = "Audio load error: ${t.message}"
-        }
-    }
-
-    private fun loadHeFile(uri: Uri) {
-        val heName = queryName(uri)
-        heTitleText.text = "\n2. Haptics (.he): $heName"
-        try {
-            if (mediaPlayer?.isPlaying == true) togglePlayPause()
-            val outFile = File(cacheDir, "active.he")
-            contentResolver.openInputStream(uri)?.use { input ->
-                outFile.outputStream().use { output -> input.copyTo(output) }
-            } ?: throw IllegalStateException("Cannot open .he file")
-            activeHeFile = outFile
-            if (mediaPlayer != null) {
-                prepareHapticPlayer()
-            } else {
-                statusText.text = "Loaded $heName (${outFile.length()} bytes). Now pick the matching audio file."
-            }
-        } catch (t: Throwable) {
-            statusText.text = ".he load error: ${t.message}"
-        }
-    }
-
-    private fun prepareHapticPlayer() {
-        val heFile = activeHeFile ?: return
-        try {
-            hapticPlayer?.stop()
-            hapticPlayer?.release()
-        } catch (_: Throwable) {}
-        hapticPlayer = null
-
-        try {
-            val hp = RichTapPlayer.create(this)
-            hp.setDataSource(heFile, strengthAmp, 0, syncCallback)
-            hp.prepare()
-            hapticPlayer = hp
-            statusText.text = "RichTapPlayer READY! (Official SDK | Strength=$strengthAmp | ${heFile.length()} bytes)"
-        } catch (t: Throwable) {
-            statusText.text = "RichTapPlayer prepare error: ${t.message}"
+            statusText.text = "Prepare error: ${t.message}"
         }
     }
 
@@ -292,47 +325,54 @@ class MainActivity : Activity() {
             mp.pause()
             try { hapticPlayer?.pause() } catch (_: Throwable) {}
             handler.removeCallbacks(uiTick)
-            playPauseBtn.text = "Play"
+            btnStart.text = "Play"
         } else {
-            if (activeHeFile != null && hapticPlayer == null) {
-                prepareHapticPlayer()
-            }
             mp.start()
-            try { hapticPlayer?.start() } catch (t: Throwable) {
-                statusText.text = "RichTapPlayer start error: ${t.message}"
-            }
-            playPauseBtn.text = "Pause"
-            handler.removeCallbacks(uiTick)
+            try { hapticPlayer?.start() } catch (_: Throwable) {}
+            btnStart.text = "Pause"
             handler.post(uiTick)
         }
     }
 
-    private fun releasePlayers() {
+    private fun stopAndReset() {
         handler.removeCallbacks(uiTick)
         try { hapticPlayer?.stop() } catch (_: Throwable) {}
-        try { hapticPlayer?.release() } catch (_: Throwable) {}
-        hapticPlayer = null
         try { mediaPlayer?.stop() } catch (_: Throwable) {}
-        try { mediaPlayer?.release() } catch (_: Throwable) {}
-        mediaPlayer = null
+        prepareForPlayback()
+    }
+
+    private fun applySpeed(speed: Float) {
+        val mp = mediaPlayer ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                if (!mp.isPlaying) togglePlayPause()
+                mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                hapticPlayer?.speed = speed
+            } catch (t: Throwable) {
+                statusText.text = "Speed error: ${t.message}"
+            }
+        }
     }
 
     private fun queryName(uri: Uri): String {
         contentResolver.query(uri, null, null, null, null)?.use { c ->
             val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (c.moveToFirst() && idx >= 0) return c.getString(idx)
+            if (idx >= 0 && c.moveToFirst()) return c.getString(idx) ?: "file"
         }
-        return uri.lastPathSegment ?: "Selected File"
+        return uri.lastPathSegment ?: "file"
     }
 
     private fun fmtTime(ms: Int): String {
-        val sec = (ms / 1000).coerceAtLeast(0)
-        return "%d:%02d".format(sec / 60, sec % 60)
+        val s = (ms / 1000).coerceAtLeast(0)
+        return "%d:%02d".format(s / 60, s % 60)
     }
 
     override fun onDestroy() {
-        releasePlayers()
-        try { RichTapUtils.getInstance().quit() } catch (_: Throwable) {}
+        handler.removeCallbacks(uiTick)
+        try { hapticPlayer?.stop() } catch (_: Throwable) {}
+        try { hapticPlayer?.release() } catch (_: Throwable) {}
+        try { mediaPlayer?.stop() } catch (_: Throwable) {}
+        try { mediaPlayer?.release() } catch (_: Throwable) {}
         super.onDestroy()
     }
 }
