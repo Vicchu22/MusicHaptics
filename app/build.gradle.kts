@@ -11,7 +11,7 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 26
         targetSdk = 32
-        versionCode = 26
+        versionCode = 27
         versionName = "1.0.5-exact-2.0.4"
     }
 
