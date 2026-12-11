@@ -11,12 +11,15 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.widget.*
+import com.apprichtap.haptic.RichTapPlayer
+import com.apprichtap.haptic.RichTapUtils
+import com.apprichtap.haptic.sync.SyncCallback
 import java.io.File
 
 class MainActivity : Activity() {
 
     private var mediaPlayer: MediaPlayer? = null
-    private var hapticPlayer: RichTapSdk? = null
+    private var hapticPlayer: RichTapPlayer? = null
     private var activeHeFile: File? = null
     private var songDurationMs = 0
     private var isSeeking = false
@@ -47,9 +50,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private val syncCallback = object : SyncCallback {
+        override fun getCurrentPosition(): Int {
+            val pos = mediaPlayer?.currentPosition ?: 0
+            return (pos + syncOffsetMs).coerceAtLeast(0)
+        }
+
+        override fun getDuration(): Int {
+            return mediaPlayer?.duration ?: songDurationMs
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // (demo app never calls RichTapUtils.init - removed to match it exactly)
+        RichTapUtils.getInstance().init(applicationContext)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -57,18 +71,18 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "RichTap .he Player (v23 SDK v2.0.4)"
+            text = "RichTap .he Player (v22 Official SDK)"
             textSize = 21f
             setPadding(0, 0, 0, 8)
         })
 
         val rtSupported = try {
-            RichTapSdk.isSupported(this)
+            RichTapUtils.getInstance().isSupportedRichTap()
         } catch (_: Throwable) {
             false
         }
         root.addView(TextView(this).apply {
-            text = "Engine check (info only): ${if (rtSupported) "SUPPORTED" else "not reported"} | ${Build.MODEL} | built like the demo (targetSdk 32)"
+            text = "Official RichTap SDK: ${if (rtSupported) "SUPPORTED" else "FALLBACK"} (${Build.MODEL})"
             textSize = 13f
             setPadding(0, 0, 0, 14)
         })
@@ -262,10 +276,8 @@ class MainActivity : Activity() {
         hapticPlayer = null
 
         try {
-            val hp = RichTapSdk.create(this,
-                { ((mediaPlayer?.currentPosition ?: 0) + syncOffsetMs).coerceAtLeast(0) },
-                { mediaPlayer?.duration ?: songDurationMs })
-            hp.setData(heFile, strengthAmp, 0)
+            val hp = RichTapPlayer.create(this)
+            hp.setDataSource(heFile, strengthAmp, 0, syncCallback)
             hp.prepare()
             hapticPlayer = hp
             statusText.text = "RichTapPlayer READY! (Official SDK | Strength=$strengthAmp | ${heFile.length()} bytes)"
@@ -320,6 +332,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         releasePlayers()
+        try { RichTapUtils.getInstance().quit() } catch (_: Throwable) {}
         super.onDestroy()
     }
 }

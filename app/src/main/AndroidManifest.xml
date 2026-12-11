@@ -7,9 +7,6 @@
         android:label="Music Haptics Player"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
 
-        <!-- RichTap's own system library, declared exactly like the official demo does -->
-        <uses-library android:name="richtap-api" android:required="false" />
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
