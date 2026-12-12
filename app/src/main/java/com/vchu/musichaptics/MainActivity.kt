@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.widget.*
@@ -32,6 +33,11 @@ class MainActivity : Activity() {
     private lateinit var seekBar: SeekBar
     private lateinit var playPauseBtn: Button
 
+    @Volatile private var lastSyncPos = -1
+    @Volatile private var lastSyncAt = 0L
+    @Volatile private var syncJumps = 0
+    @Volatile private var syncWorst = 0
+
     private val handler = Handler(Looper.getMainLooper())
     private val uiTick = object : Runnable {
         override fun run() {
@@ -40,7 +46,7 @@ class MainActivity : Activity() {
                 val pos = mp.currentPosition
                 if (!isSeeking) {
                     seekBar.progress = pos.coerceIn(0, seekBar.max)
-                    timeText.text = "${fmtTime(pos)} / ${fmtTime(songDurationMs)}"
+                    timeText.text = "${fmtTime(pos)} / ${fmtTime(songDurationMs)}   sync jumps: $syncJumps (worst $syncWorst ms)"
                 }
                 handler.postDelayed(this, 100L)
             }
@@ -198,14 +204,10 @@ class MainActivity : Activity() {
         val name = queryName(uri)
         songTitleText.text = "\n1. Song: $name"
         try {
+            val audioFile = File(filesDir, "current_audio")
+            contentResolver.openInputStream(uri)?.use { input -> audioFile.outputStream().use { out -> input.copyTo(out) } }
             val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                setDataSource(this@MainActivity, uri)
+                setDataSource(audioFile.absolutePath)
                 prepare()
                 setOnCompletionListener {
                     handler.removeCallbacks(uiTick)
@@ -263,7 +265,16 @@ class MainActivity : Activity() {
 
         try {
             val hp = RichTapSdk.create(this,
-                { ((mediaPlayer?.currentPosition ?: 0) + syncOffsetMs).coerceAtLeast(0) },
+                {
+                    val p = ((mediaPlayer?.currentPosition ?: 0) + syncOffsetMs).coerceAtLeast(0)
+                    val now = SystemClock.uptimeMillis()
+                    if (lastSyncPos >= 0 && now - lastSyncAt < 1000) {
+                        val dev = p - (lastSyncPos + (now - lastSyncAt).toInt())
+                        if (Math.abs(dev) > 60) { syncJumps++; if (Math.abs(dev) > syncWorst) syncWorst = Math.abs(dev) }
+                    }
+                    lastSyncPos = p; lastSyncAt = now
+                    p
+                },
                 { mediaPlayer?.duration ?: songDurationMs })
             hp.setData(heFile, strengthAmp, 0)
             hp.prepare()
