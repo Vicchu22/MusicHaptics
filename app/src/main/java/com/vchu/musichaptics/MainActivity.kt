@@ -13,6 +13,9 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.widget.*
 import java.io.File
+import android.content.ContentValues
+import android.provider.MediaStore
+import com.appaac.haptic.RichtapGenerator
 
 class MainActivity : Activity() {
 
@@ -174,6 +177,62 @@ class MainActivity : Activity() {
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
+        })
+
+
+        // ---- 3. Generate a .he from the loaded song with RichTap's own generator ----
+        root.addView(TextView(this).apply {
+            text = "\n3. Make a .he from the loaded song (RichTap generator)"
+            textSize = 14f; setPadding(0, 16, 0, 6)
+        })
+        val lenGroup = RadioGroup(this)
+        listOf("First 6 s" to 6, "First 30 s" to 30, "Whole song" to 0).forEachIndexed { i, (n, v) ->
+            lenGroup.addView(RadioButton(this).apply { text = n; id = 500 + i; tag = v })
+        }
+        lenGroup.check(500)
+        root.addView(lenGroup)
+        val modeGroup = RadioGroup(this)
+        modeGroup.addView(RadioButton(this).apply { text = "Sound mode (audio2vib)"; id = 600; tag = -1 })
+        for (m in 0..5) modeGroup.addView(RadioButton(this).apply { text = "Music mode $m"; id = 601 + m; tag = m })
+        modeGroup.check(601)
+        root.addView(modeGroup)
+        root.addView(Button(this).apply {
+            text = "Generate .he and load it"
+            setOnClickListener {
+                val secs = lenGroup.findViewById<RadioButton>(lenGroup.checkedRadioButtonId).tag as Int
+                val mode = modeGroup.findViewById<RadioButton>(modeGroup.checkedRadioButtonId).tag as Int
+                val audio = File(filesDir, "current_audio")
+                if (!audio.exists()) { statusText.text = "Pick an audio file first (step 1)."; return@setOnClickListener }
+                statusText.text = "Generating... (a long song can take a while)"
+                Thread {
+                    val msg = try {
+                        val t0 = System.currentTimeMillis()
+                        val (pcm, sr) = Generator.decodeMono16(audio, secs)
+                        val outFile = File(cacheDir, "generated.he")
+                        outFile.delete()
+                        val ok = if (mode < 0) RichtapGenerator.audio2vib(pcm, sr, outFile.absolutePath)
+                                 else RichtapGenerator.music2vib(mode, pcm, sr, outFile.absolutePath)
+                        val ms = System.currentTimeMillis() - t0
+                        if (!ok || !outFile.exists()) "Generator returned FALSE (mode ${if (mode < 0) "sound" else mode}, ${pcm.size / sr}s @ ${sr}Hz) - try another mode"
+                        else {
+                            val j = org.json.JSONObject(outFile.readText()); var tr = 0; var co = 0
+                            val pl = j.getJSONArray("PatternList")
+                            for (i in 0 until pl.length()) { val pa = pl.getJSONObject(i).getJSONArray("Pattern")
+                                for (k in 0 until pa.length()) if (pa.getJSONObject(k).getJSONObject("Event").getString("Type") == "transient") tr++ else co++ }
+                            val name = "gen_${(songTitleText.text.toString().substringAfter("Song:").trim()).substringBeforeLast('.').take(20).replace(Regex("[^A-Za-z0-9_-]"), "_")}_${if (mode < 0) "sound" else "m$mode"}_${if (secs == 0) "full" else "${secs}s"}.he"
+                            val cv = ContentValues().apply {
+                                put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                                put(MediaStore.Downloads.RELATIVE_PATH, "Download/")
+                            }
+                            val u = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                            if (u != null) contentResolver.openOutputStream(u)?.use { it.write(outFile.readBytes()) }
+                            runOnUiThread { loadHeFile(Uri.fromFile(outFile)) }
+                            "Generated in $ms ms: $tr transient + $co continuous events (${pcm.size / sr}s @ ${sr}Hz, ${if (mode < 0) "sound" else "music $mode"} mode). Saved to Downloads as $name and loaded - press Play."
+                        }
+                    } catch (t: Throwable) { "Generator error: $t" }
+                    runOnUiThread { statusText.text = msg }
+                }.start()
+            }
         })
 
         statusText = TextView(this).apply {

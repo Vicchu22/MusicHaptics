@@ -11,8 +11,8 @@ android {
         applicationId = "com.vchu.musichaptics"
         minSdk = 31
         targetSdk = 32
-        versionCode = 27
-        versionName = "15.5-demo-like-audio"
+        versionCode = 28
+        versionName = "16.0-generator"
     }
 
     signingConfigs.getByName("debug") {
