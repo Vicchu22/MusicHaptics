@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.vchu.musichaptics"
+    namespace = "com.musichaptics.player"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.vchu.musichaptics"
+        applicationId = "com.musichaptics.player"
         minSdk = 26
         targetSdk = 32
-        versionCode = 28
-        versionName = "1.0.6-sdk-3.0.0"
+        versionCode = 29
+        versionName = "1.0.7-richtap-first"
     }
 
     signingConfigs.getByName("debug") {
