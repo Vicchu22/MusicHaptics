@@ -11,8 +11,8 @@ android {
         applicationId = "com.musichaptics.player"
         minSdk = 26
         targetSdk = 32
-        versionCode = 29
-        versionName = "1.0.7-richtap-first"
+        versionCode = 30
+        versionName = "1.0.8-mihaptic"
     }
 
     signingConfigs.getByName("debug") {
@@ -32,6 +32,3 @@ android {
     }
 }
 
-dependencies {
-    implementation(files("libs/richtap-3.0.0.jar"))
-}
