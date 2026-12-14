@@ -9,7 +9,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
+import java.lang.reflect.Method
 import android.os.Vibrator
 import android.os.VibrationEffect
 import org.json.JSONObject
@@ -35,6 +38,12 @@ class MainActivity : Activity() {
     private data class MiHapticPattern(val timeMs: Int, val player: Any)
     private var miHapticPatterns: List<MiHapticPattern> = emptyList()
     private var nextMiHapticPattern = 0
+    private var miStartMethod3: Method? = null
+    private var miStartMethod0: Method? = null
+    private var miStartModeLabel: String = "start()"
+    private val hapticAmplitude = 255
+    private var hapticThread: HandlerThread? = null
+    private var hapticHandler: Handler? = null
     private var vibrator: Vibrator? = null
     private data class FallbackEvent(val timeMs: Int, val durationMs: Int, val amplitude: Int, val type: String)
     private var fallbackEvents: List<FallbackEvent> = emptyList()
@@ -68,23 +77,36 @@ class MainActivity : Activity() {
         override fun run() {
             val mp = mediaPlayer
             if (miHapticAvailable && !useSystemFallback && mp != null && mp.isPlaying) {
-                val now = (mp.currentPosition + syncOffsetMs).coerceAtLeast(0)
+                val now = try { (mp.currentPosition + syncOffsetMs).coerceAtLeast(0) } catch (_: Throwable) { return }
                 while (nextMiHapticPattern < miHapticPatterns.size && miHapticPatterns[nextMiHapticPattern].timeMs <= now + 6) {
                     val item = miHapticPatterns[nextMiHapticPattern++]
-                    // Avoid firing a stale pattern after a delayed UI/scheduler tick.
-                    if (item.timeMs >= now - 45) {
-                        try { item.player.javaClass.getMethod("start").invoke(item.player) }
-                        catch (t: Throwable) {
+                    if (item.timeMs >= now - 60) {
+                        try {
+                            val m3 = miStartMethod3
+                            if (m3 != null) {
+                                m3.invoke(item.player, 1, 0, hapticAmplitude)
+                            } else {
+                                (miStartMethod0 ?: item.player.javaClass.getMethod("start")).invoke(item.player)
+                            }
+                        } catch (t: Throwable) {
                             miHapticAvailable = false
                             miHapticError = rootCause(t).toString()
                             useSystemFallback = true
-                            statusText.text = "MiHaptic playback failed: $miHapticError. Android fallback active."
-                            startFallbackFrom(mp.currentPosition)
+                            handler.post {
+                                statusText.text = "MiHaptic playback failed: $miHapticError. Android fallback active."
+                                startFallbackFrom(mp.currentPosition)
+                            }
                             break
                         }
                     }
                 }
-                if (miHapticAvailable && !useSystemFallback) handler.postDelayed(this, 5L)
+                if (miHapticAvailable && !useSystemFallback) {
+                    val nextDelay = if (nextMiHapticPattern < miHapticPatterns.size) {
+                        val gap = miHapticPatterns[nextMiHapticPattern].timeMs - now
+                        if (gap > 35) 12L else 3L
+                    } else 25L
+                    (hapticHandler ?: handler).postDelayed(this, nextDelay)
+                }
             }
         }
     }
@@ -120,8 +142,11 @@ class MainActivity : Activity() {
         val miPlayerClass = findMiHapticClass("android.os.HapticPlayer", "miui.os.HapticPlayer")
         val miAvailable = miDynamicClass != null && miPlayerClass != null
 
+        hapticThread = HandlerThread("MiHapticSync", Process.THREAD_PRIORITY_URGENT_AUDIO).apply { start() }
+        hapticHandler = Handler(hapticThread!!.looper)
+
         root.addView(TextView(this).apply {
-            text = "Music Haptics – MiHaptic build v30"
+            text = "Music Haptics – MiHaptic v31 (Full 255 Strength)"
             textSize = 20f
             setPadding(0, 0, 0, 6)
         })
@@ -322,7 +347,7 @@ class MainActivity : Activity() {
     private fun prepareForPlayback() {
         handler.removeCallbacks(uiTick)
         handler.removeCallbacks(fallbackTick)
-        handler.removeCallbacks(miHapticTick)
+        (hapticHandler ?: handler).removeCallbacks(miHapticTick)
         stopMiHapticPlayers()
         try { vibrator?.cancel() } catch (_: Throwable) {}
         try { mediaPlayer?.stop() } catch (_: Throwable) {}
@@ -369,7 +394,7 @@ class MainActivity : Activity() {
                 statusText.text = "MiHaptic unavailable: $miHapticError. Android fallback active."
             }
             statusText.text = "Prepared: ${audioFile.name} + ${heFile.name} | " +
-                if (miHapticAvailable) "MiHaptic (${miHapticPatterns.size} scheduled HE groups)" else "Android fallback | MiHaptic: ${miHapticError ?: "unavailable"}"
+                if (miHapticAvailable) "MiHaptic $miStartModeLabel (${miHapticPatterns.size} HE groups)" else "Android fallback | MiHaptic: ${miHapticError ?: "unavailable"}"
         } catch (t: Throwable) {
             statusText.text = "Prepare error: ${t.message}"
         }
@@ -380,7 +405,7 @@ class MainActivity : Activity() {
         if (mp.isPlaying) {
             mp.pause()
             handler.removeCallbacks(fallbackTick)
-            handler.removeCallbacks(miHapticTick)
+            (hapticHandler ?: handler).removeCallbacks(miHapticTick)
             stopMiHapticPlayers()
             handler.removeCallbacks(uiTick)
             btnStart.text = "Play"
@@ -390,8 +415,8 @@ class MainActivity : Activity() {
                 startFallbackFrom(mp.currentPosition)
             } else {
                 nextMiHapticPattern = miHapticPatterns.indexOfFirst { it.timeMs >= (mp.currentPosition + syncOffsetMs).coerceAtLeast(0) }.let { if (it < 0) miHapticPatterns.size else it }
-                handler.removeCallbacks(miHapticTick)
-                handler.post(miHapticTick)
+                (hapticHandler ?: handler).removeCallbacks(miHapticTick)
+                (hapticHandler ?: handler).post(miHapticTick)
                 statusText.text = "Playing with Xiaomi MiHaptic (${miHapticPatterns.size} HE groups)."
             }
             btnStart.text = "Pause"
@@ -402,7 +427,7 @@ class MainActivity : Activity() {
     private fun stopAndReset() {
         handler.removeCallbacks(uiTick)
         handler.removeCallbacks(fallbackTick)
-        handler.removeCallbacks(miHapticTick)
+        (hapticHandler ?: handler).removeCallbacks(miHapticTick)
         stopMiHapticPlayers()
         try { vibrator?.cancel() } catch (_: Throwable) {}
         try { mediaPlayer?.stop() } catch (_: Throwable) {}
@@ -422,8 +447,8 @@ class MainActivity : Activity() {
                         it.timeMs >= (mp.currentPosition + syncOffsetMs).coerceAtLeast(0)
                     }.let { if (it < 0) miHapticPatterns.size else it }
                     if (mp.isPlaying) {
-                        handler.removeCallbacks(miHapticTick)
-                        handler.post(miHapticTick)
+                        (hapticHandler ?: handler).removeCallbacks(miHapticTick)
+                        (hapticHandler ?: handler).post(miHapticTick)
                     }
                 }
             } catch (t: Throwable) {
@@ -501,7 +526,14 @@ class MainActivity : Activity() {
             val player = constructor.newInstance(effect)
             // Fail during preparation rather than at the first musical event
             // if the ROM exposes an incompatible player class.
-            playerClass.getMethod("start")
+            miStartMethod3 = try {
+                playerClass.getMethod("start", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            } catch (_: Throwable) { null }
+            miStartMethod0 = try { playerClass.getMethod("start") } catch (_: Throwable) { null }
+            if (miStartMethod3 == null && miStartMethod0 == null) {
+                throw NoSuchMethodException("HapticPlayer has no start() or start(loop, interval, amplitude)")
+            }
+            miStartModeLabel = if (miStartMethod3 != null) "start(1, 0, $hapticAmplitude)" else "start()"
             playerClass.getMethod("stop")
             result.add(MiHapticPattern(group.optInt("AbsoluteTime", 0).coerceAtLeast(0), player))
         }
@@ -576,9 +608,13 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        hapticHandler?.removeCallbacks(miHapticTick)
+        hapticThread?.quitSafely()
+        hapticThread = null
+        hapticHandler = null
         handler.removeCallbacks(uiTick)
         handler.removeCallbacks(fallbackTick)
-        handler.removeCallbacks(miHapticTick)
+        (hapticHandler ?: handler).removeCallbacks(miHapticTick)
         stopMiHapticPlayers()
         try { vibrator?.cancel() } catch (_: Throwable) {}
         try { mediaPlayer?.stop() } catch (_: Throwable) {}
